@@ -6,7 +6,7 @@ import types
 import pytest
 
 
-def _install_fake_speedtest(best_server, ping, download=50_000_000, upload=10_000_000, raise_on=None):
+def _install_fake_speedtest(best_server, ping, download=50_000_000, upload=10_000_000, raise_on=None, progress_callback=None):
     """Install a fake ``speedtest`` module, then import the service fresh.
 
     raise_on names a step ("download", "upload", "best_server") whose
@@ -50,7 +50,7 @@ def _install_fake_speedtest(best_server, ping, download=50_000_000, upload=10_00
     try:
         from app.services.speedtest_service import run_speed_test
 
-        return run_speed_test()
+        return run_speed_test(progress_callback)
     finally:
         if real_speedtest is None:
             sys.modules.pop("speedtest", None)
@@ -84,6 +84,22 @@ def test_missing_or_bad_speeds_fall_back_to_zero():
     assert result["upload_mbps"] == 0.0
     assert result["ping_ms"] == 0.0
     assert result["server_name"] == "Test ISP"
+
+
+def test_non_numeric_speed_values_fall_back_to_zero():
+    # float() raises ValueError on a string like "fast" and TypeError
+    # on a non-numeric object: both used to escape _mbps and fail a
+    # test whose other measurements had all succeeded.
+    result = _install_fake_speedtest(
+        best_server={"sponsor": "Test ISP", "name": "Kabul", "country": "AF"},
+        ping=12.0,
+        download="not-a-number",
+        upload={"not": "a number"},
+    )
+
+    assert result["download_mbps"] == 0.0
+    assert result["upload_mbps"] == 0.0
+    assert result["ping_ms"] == 12.0
 
 
 def test_negative_and_non_finite_measurements_clamp_to_zero():
@@ -157,3 +173,17 @@ def test_speedtest_library_failure_is_wrapped_as_runtime_error():
 
     with pytest.raises(RuntimeError, match="Speed test failed: no server reachable"):
         _install_fake_speedtest(best_server={}, ping=10, raise_on="best_server")
+
+
+def test_progress_callback_reports_each_stage():
+    # The frontend's progress bar depends on these values (10 server
+    # selected, 40 download done, 75 upload done); no test passed a
+    # callback through, so the stages were unpinned.
+    seen: list[int] = []
+    _install_fake_speedtest(
+        best_server={"sponsor": "Test ISP", "name": "Kabul", "country": "AF"},
+        ping=12.0,
+        progress_callback=seen.append,
+    )
+
+    assert seen == [10, 40, 75]

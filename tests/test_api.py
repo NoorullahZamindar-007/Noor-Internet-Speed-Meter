@@ -311,6 +311,75 @@ def test_history_eviction_preserves_active_tests(monkeypatch) -> None:
         main_module.speed_tests.clear()
 
 
+def test_eviction_stops_when_every_record_is_active(monkeypatch) -> None:
+    import app.main as main_module
+
+    # Evicting a pending/running test would break its background job's
+    # next update, so _evict_old_tests must stop instead of dropping
+    # an in-flight test when nothing evictable is left — even though
+    # the store is already over the cap.
+    monkeypatch.setattr(main_module, "MAX_STORED_TESTS", 2)
+    main_module.speed_tests.clear()
+    try:
+        for index in range(3):
+            main_module.speed_tests[f"active-{index}"] = {
+                "test_id": f"active-{index}", "status": "running", "progress": 10,
+                "result": None, "error": None,
+            }
+        with main_module.speed_tests_lock:
+            main_module._evict_old_tests()
+        assert len(main_module.speed_tests) == 3
+        for index in range(3):
+            assert f"active-{index}" in main_module.speed_tests
+    finally:
+        main_module.speed_tests.clear()
+
+
+def test_update_for_cancelled_test_is_ignored() -> None:
+    import app.main as main_module
+
+    # The background thread cannot be stopped, so a cancelled job's
+    # late progress update must not resurrect its record as "running"
+    # (and eventually "completed") after the user cancelled it.
+    main_module.speed_tests.clear()
+    main_module.cancelled_tests.clear()
+    try:
+        main_module.speed_tests["cancelled-1"] = {
+            "test_id": "cancelled-1", "status": "cancelled", "progress": 50,
+            "result": None, "error": "Cancelled by user.",
+        }
+        main_module.cancelled_tests.add("cancelled-1")
+        main_module._update_test("cancelled-1", status="running", progress=75)
+        record = main_module.speed_tests["cancelled-1"]
+        assert record["status"] == "cancelled"
+        assert record["progress"] == 50
+    finally:
+        main_module.speed_tests.clear()
+        main_module.cancelled_tests.clear()
+
+
+def test_save_history_tolerates_unwritable_location(monkeypatch, tmp_path) -> None:
+    import app.main as main_module
+
+    # History is saved on every record change, so a save that raises
+    # would 500 the request that triggered it: an unwritable history
+    # location must be skipped silently, like the corrupt-file fallback
+    # on load. Here the history file's parent path is a file, so the
+    # temp-file write raises OSError.
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a folder")
+    monkeypatch.setattr(main_module, "HISTORY_FILE", blocker / "speedtest_history.json")
+    main_module.speed_tests["some-test"] = {
+        "test_id": "some-test", "status": "completed", "progress": 100,
+        "result": None, "error": None,
+    }
+    try:
+        main_module._save_history()
+    finally:
+        main_module.speed_tests.clear()
+    assert not (blocker / "speedtest_history.json").exists()
+
+
 def test_cancel_pending_speedtest_returns_cancelled(monkeypatch) -> None:
     import app.main as main_module
 
