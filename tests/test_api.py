@@ -32,6 +32,27 @@ def test_health() -> None:
     assert response.json() == {"status": "ok", "app": "Noor Internet Speed Meter"} 
 
 
+def test_lifespan_shutdown_releases_executor_threads(monkeypatch) -> None:
+    # The shutdown half of the app lifespan had no coverage: the app is
+    # supposed to release the pool's threads on shutdown so reloads and
+    # restarts do not leak threads or delay worker exit. Swap in a
+    # recording stand-in so the real pool (shared by the other tests)
+    # is untouched; entering the TestClient runs startup, leaving it
+    # runs shutdown.
+    import app.main as main_module
+
+    calls: dict[str, object] = {}
+
+    class _RecordingExecutor:
+        def shutdown(self, wait: bool = False, cancel_futures: bool = False) -> None:
+            calls.update(wait=wait, cancel_futures=cancel_futures)
+
+    monkeypatch.setattr(main_module, "executor", _RecordingExecutor())
+    with TestClient(app):
+        pass
+    assert calls == {"wait": False, "cancel_futures": True}
+
+
 def test_start_speedtest(monkeypatch) -> None:
     def fake_run_speed_test(progress_callback=None):
         if progress_callback:
