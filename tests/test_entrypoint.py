@@ -6,6 +6,8 @@ plain run now serves stably; reload is only enabled when the
 NOOR_SPEEDMETER_RELOAD environment variable says so.
 """
 
+import socket
+
 import main as entrypoint
 
 
@@ -79,3 +81,23 @@ def test_entrypoint_out_of_range_port_falls_back_to_8000(monkeypatch):
         monkeypatch.setenv("NOOR_SPEEDMETER_PORT", bad_port)
         entrypoint.main()
         assert calls["port"] == 8000
+
+
+def test_entrypoint_unresolvable_host_falls_back_to_localhost(monkeypatch, capsys):
+    # A typo in NOOR_SPEEDMETER_HOST used to reach uvicorn and crash
+    # startup, while a bad port already fell back — the host follows
+    # the same rule. The resolver is stubbed so the test does not
+    # depend on real DNS.
+    calls = {}
+    monkeypatch.setattr(
+        entrypoint.uvicorn, "run", lambda *args, **kwargs: calls.update(kwargs)
+    )
+    monkeypatch.setenv("NOOR_SPEEDMETER_HOST", "not-a-real-host.invalid")
+
+    def _fail(*args, **kwargs):
+        raise socket.gaierror("Name or service not known")
+
+    monkeypatch.setattr(entrypoint.socket, "getaddrinfo", _fail)
+    entrypoint.main()
+    assert calls["host"] == "127.0.0.1"
+    assert "not-a-real-host.invalid" in capsys.readouterr().err
