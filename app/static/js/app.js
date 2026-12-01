@@ -129,9 +129,6 @@ function renderHistoryChart(tests) {
     .filter((test) => test && test.status === "completed" && test.result)
     .slice(0, 10)
     .reverse();
-  const width = historyChart.width;
-  const height = historyChart.height;
-  context.clearRect(0, 0, width, height);
   if (completed.length === 0) {
     historyChart.hidden = true;
     historyChartLegend.hidden = true;
@@ -139,6 +136,18 @@ function renderHistoryChart(tests) {
   }
   historyChart.hidden = false;
   historyChartLegend.hidden = false;
+  // The bitmap is 640x180 but CSS stretches it to the panel width, so
+  // bars drawn at 640px upscale and look soft on wide or high-DPI
+  // screens. Size the bitmap to the displayed size times the device
+  // pixel ratio and draw in CSS pixels instead. Resizing the bitmap
+  // clears it, so no separate clearRect is needed. The aspect ratio
+  // is kept (180/640), so CSS height:auto still fits.
+  const dpr = window.devicePixelRatio || 1;
+  const width = historyChart.clientWidth || historyChart.width;
+  const height = Math.round((width * historyChart.height) / historyChart.width);
+  historyChart.width = Math.max(1, Math.round(width * dpr));
+  historyChart.height = Math.max(1, Math.round(height * dpr));
+  context.scale(dpr, dpr);
   const values = completed.flatMap((test) => [
     Number(test.result.download_mbps) || 0,
     Number(test.result.upload_mbps) || 0,
