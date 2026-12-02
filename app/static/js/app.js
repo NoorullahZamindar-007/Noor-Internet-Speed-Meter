@@ -242,7 +242,11 @@ function startElapsedTimer() {
 }
 
 async function pollStatus(testId) {
-  if (pollInFlight || !pollingActive) return;
+  // Returns true when the test reached a terminal state (the poll
+  // called finish() itself), false while it is still active: the
+  // poll-deadline check uses this for one last status read before
+  // declaring a timeout (see the start-button handler).
+  if (pollInFlight || !pollingActive) return false;
   pollInFlight = true;
   try {
   // Count one transient poll failure; give up after several in a row so
@@ -270,11 +274,11 @@ async function pollStatus(testId) {
     if (consecutiveFetchFailures >= MAX_CONSECUTIVE_FETCH_FAILURES) {
       throw new Error("Could not reach the server. Check your connection and try again.");
     }
-    return;
+    return false;
   }
   // Any response at all means the server is reachable again.
   consecutiveFetchFailures = 0;
-  if (!pollingActive) return;
+  if (!pollingActive) return false;
   if (response.status === 404) {
     // The record is gone (a server restart wipes the in-memory
     // store, or it was evicted past the history cap): retrying
@@ -286,7 +290,7 @@ async function pollStatus(testId) {
     // proxy hiccup), so keep retrying; several in a row mean the error
     // is deterministic and the next ticks cannot help either.
     noteTransientPollError();
-    return;
+    return false;
   }
   consecutivePollErrors = 0;
 
@@ -299,14 +303,14 @@ async function pollStatus(testId) {
     // .catch, even though the test was still running fine server-side.
     // Treat it like any other transient poll failure instead.
     noteTransientPollError();
-    return;
+    return false;
   }
   if (!data || typeof data !== "object" || !["pending", "running", "completed", "failed", "cancelled"].includes(data.status)) {
     // A well-formed body with an unusable shape (a JSON string from a
     // proxy, or a status this client does not know): same treatment —
     // one bad tick must not end a healthy test.
     noteTransientPollError();
-    return;
+    return false;
   }
   setProgress(data.progress);
   statusText.textContent = `Status: ${data.status}`;
@@ -349,6 +353,7 @@ async function pollStatus(testId) {
     statusText.textContent = "Speed test cancelled.";
     finish();
   }
+  return ["completed", "failed", "cancelled"].includes(data.status);
   } finally {
     pollInFlight = false;
   }
@@ -420,10 +425,26 @@ startButton.addEventListener("click", async () => {
     consecutiveFetchFailures = 0;
     pollTimer = setInterval(() => {
       if (Date.now() > pollDeadline) {
-        errorBox.textContent = "The speed test is taking too long. Please try again.";
-        errorBox.hidden = false;
-        statusText.textContent = "Speed test timed out.";
-        finish();
+        // The 1 s interval is throttled while the tab is in the
+        // background, so the deadline can pass while the server-side
+        // test already finished: check the real state once before
+        // declaring a timeout, instead of reporting a failure for a
+        // test that completed. A poll already in flight settles the
+        // test on its own, so wait for the next tick then.
+        if (pollInFlight) return;
+        pollStatus(data.test_id).then((settled) => {
+          if (!pollingActive) return;
+          if (!settled) {
+            errorBox.textContent = "The speed test is taking too long. Please try again.";
+            errorBox.hidden = false;
+            statusText.textContent = "Speed test timed out.";
+            finish();
+          }
+        }).catch((error) => {
+          errorBox.textContent = error.message;
+          errorBox.hidden = false;
+          finish();
+        });
         return;
       }
       pollStatus(data.test_id).catch((error) => {
