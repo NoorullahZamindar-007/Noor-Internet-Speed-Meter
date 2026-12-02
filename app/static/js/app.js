@@ -116,6 +116,10 @@ function formatHistoryTime(value) {
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
 }
 
+// The tests behind the chart, so a window resize can redraw it at the
+// new width without another fetch (see the resize listener below).
+let lastHistoryTests = null;
+
 function renderHistoryChart(tests) {
   // A simple bar chart of past speeds, drawn on a canvas with no
   // dependencies: one pair of bars (download, upload) per completed
@@ -181,6 +185,7 @@ function renderHistory(tests) {
     (test) => test && test.status === "completed" && test.result,
   );
   historyList.replaceChildren();
+  lastHistoryTests = tests;
   renderHistoryChart(tests);
   if (completed.length === 0) {
     historyEmpty.hidden = false;
@@ -442,3 +447,16 @@ startButton.addEventListener("click", async () => {
 // Show past tests as soon as the page loads, so results from earlier
 // runs are visible without starting a new test.
 loadHistory();
+
+// The chart bitmap is sized to the panel width when it is drawn, but
+// CSS then stretches it to the panel width: resizing the window left
+// the bars stretched from the old bitmap and soft. Redraw at the new
+// width instead; debounced so a drag does not redraw on every pixel,
+// and skipped while there is nothing to draw.
+let historyChartResizeTimer = null;
+window.addEventListener("resize", () => {
+  if (historyChartResizeTimer) clearTimeout(historyChartResizeTimer);
+  historyChartResizeTimer = setTimeout(() => {
+    if (lastHistoryTests) renderHistoryChart(lastHistoryTests);
+  }, 150);
+});
