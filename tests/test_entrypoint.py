@@ -43,6 +43,33 @@ def test_entrypoint_reload_opt_in_accepts_true(monkeypatch):
     assert calls["reload"] is True
 
 
+def test_entrypoint_reload_opt_in_accepts_yes_and_mixed_case(monkeypatch):
+    # The code accepts "1", "true" and "yes" case-insensitively, but
+    # only "1" and "true" were pinned: dropping "yes" from the set (or
+    # the .lower() that makes "True" work) would have shipped silently.
+    calls = {}
+    monkeypatch.setattr(
+        entrypoint.uvicorn, "run", lambda *args, **kwargs: calls.update(kwargs)
+    )
+    for value in ("yes", "YES", "True", " 1 "):
+        monkeypatch.setenv("NOOR_SPEEDMETER_RELOAD", value)
+        entrypoint.main()
+        assert calls["reload"] is True
+
+
+def test_entrypoint_reload_ignores_other_values(monkeypatch):
+    # "on" reads like an opt-in but is not in the accepted set; pin
+    # that, so widening (or narrowing) the set is a deliberate change.
+    calls = {}
+    monkeypatch.setattr(
+        entrypoint.uvicorn, "run", lambda *args, **kwargs: calls.update(kwargs)
+    )
+    for value in ("0", "no", "on", "false", ""):
+        monkeypatch.setenv("NOOR_SPEEDMETER_RELOAD", value)
+        entrypoint.main()
+        assert calls["reload"] is False
+
+
 def test_entrypoint_host_and_port_overrides(monkeypatch):
     # Host and port used to be hardcoded, so the documented entry
     # point had no way to run on another port — the README's only
