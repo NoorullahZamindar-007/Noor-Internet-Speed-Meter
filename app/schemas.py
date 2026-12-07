@@ -6,9 +6,14 @@ from pydantic import BaseModel, Field
 
 
 class SpeedTestResult(BaseModel):
-    download_mbps: float
-    upload_mbps: float
-    ping_ms: float
+    # Metrics are physical quantities: the service clamps its own
+    # outputs, but a hand-edited history file can carry a negative
+    # value, which used to load fine and display as "-5.00 Mbps".
+    # Reject it here like the progress range above, so the bad record
+    # is dropped on load instead of reaching the API.
+    download_mbps: float = Field(ge=0)
+    upload_mbps: float = Field(ge=0)
+    ping_ms: float = Field(ge=0)
     server_name: str
     server_location: str
 

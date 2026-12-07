@@ -736,6 +736,28 @@ def test_history_load_drops_unusable_result_and_clamps_progress() -> None:
     assert ok.json()["result"]["download_mbps"] == 50.25
 
 
+def test_history_load_drops_negative_metric_result() -> None:
+    import app.main as main_module
+
+    # A hand-edited history file can carry a negative metric, which
+    # used to load fine and display as "-5.00 Mbps" — the schema had
+    # no sign check, so the record passed validation even though the
+    # service itself never produces a negative speed or ping. The
+    # result must be dropped like any other unusable one.
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "neg-1", "status": "completed", "progress": 100,'
+        ' "result": {"download_mbps": -5.0, "upload_mbps": 10.0, "ping_ms": -1.0,'
+        ' "server_name": "s", "server_location": "l"}, "error": null}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    bad = client.get("/api/speedtest/status/neg-1")
+    assert bad.status_code == 200
+    assert bad.json()["status"] == "completed"
+    assert bad.json()["result"] is None
+
+
 def test_history_load_drops_non_finite_result() -> None:
     import app.main as main_module
 
