@@ -6,7 +6,7 @@ import types
 import pytest
 
 
-def _install_fake_speedtest(best_server, ping, download=50_000_000, upload=10_000_000, raise_on=None, progress_callback=None):
+def _install_fake_speedtest(best_server, ping, download=50_000_000, upload=10_000_000, raise_on=None, progress_callback=None, results_missing=False):
     """Install a fake ``speedtest`` module, then import the service fresh.
 
     raise_on names a step ("download", "upload", "best_server") whose
@@ -22,7 +22,9 @@ def _install_fake_speedtest(best_server, ping, download=50_000_000, upload=10_00
 
     class FakeSpeedtest:
         def __init__(self):
-            self.results = results
+            # results_missing models an interrupted run whose
+            # Speedtest object has no results object at all.
+            self.results = None if results_missing else results
 
         def get_best_server(self):
             if raise_on == "best_server":
@@ -67,6 +69,21 @@ def test_missing_server_and_ping_fall_back_to_unknown_and_zero():
 
     assert result["server_name"] == "Unknown"
     assert result["server_location"] == "Unknown"
+    assert result["ping_ms"] == 0.0
+    assert result["download_mbps"] == 50.0
+    assert result["upload_mbps"] == 10.0
+
+
+def test_missing_results_object_falls_back_to_zero_ping():
+    # st.results itself can be None after an interrupted run: the
+    # measurement used to be thrown away on a bare AttributeError
+    # even though download/upload had already succeeded.
+    result = _install_fake_speedtest(
+        best_server={"sponsor": "Test ISP", "name": "Kabul", "country": "AF"},
+        ping=12.0,
+        results_missing=True,
+    )
+
     assert result["ping_ms"] == 0.0
     assert result["download_mbps"] == 50.0
     assert result["upload_mbps"] == 10.0
