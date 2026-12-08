@@ -219,6 +219,20 @@ def _load_history() -> None:
             if status in ACTIVE_STATUSES:
                 record["status"] = "failed"
                 record["error"] = "Server restarted while this test was running."
+                # The record is now terminal, so it needs a finish time:
+                # finished_at stayed None and the stamp-once logic in
+                # _update_test can never repair a finished record.
+                record["finished_at"] = record.get("finished_at") or _now_iso()
+            if status == "completed":
+                # Only the history-file path can produce a completed
+                # record below 100% (every live path sets 100 on
+                # completion); normalise it so the status endpoint
+                # never reports a finished test at 50%. Only a real
+                # numeric progress counts: a bool or other unusable
+                # value still sanitises to 0, as the load test pins.
+                raw_progress = item.get("progress")
+                if isinstance(raw_progress, (int, float)) and not isinstance(raw_progress, bool):
+                    record["progress"] = 100
             speed_tests[test_id] = record
 
 

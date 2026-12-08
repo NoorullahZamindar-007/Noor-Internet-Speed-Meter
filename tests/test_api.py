@@ -622,6 +622,29 @@ def test_running_test_is_failed_after_restart() -> None:
     assert data["status"] == "failed"
     assert data["error"] == "Server restarted while this test was running."
     assert data["progress"] == 50
+    # The record is terminal now, so it must carry a finish time:
+    # finished_at used to stay None, contradicting the schema's
+    # "when it reached a terminal state" contract.
+    assert data["finished_at"]
+
+
+def test_completed_record_loads_with_full_progress() -> None:
+    import app.main as main_module
+
+    # Only a hand-edited history file can carry a completed record
+    # below 100% (every live path sets 100 on completion); loading
+    # it used to report a finished test at 50%.
+    main_module.speed_tests["done-1"] = {
+        "test_id": "done-1", "status": "completed", "progress": 50,
+        "result": None, "error": None,
+    }
+    main_module._save_history()
+    main_module.speed_tests.clear()
+    main_module._load_history()
+
+    data = client.get("/api/speedtest/status/done-1").json()
+    assert data["status"] == "completed"
+    assert data["progress"] == 100
 
 
 def test_corrupt_or_wrong_shaped_history_loads_empty() -> None:
