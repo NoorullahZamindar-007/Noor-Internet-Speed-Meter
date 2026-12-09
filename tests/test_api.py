@@ -628,6 +628,32 @@ def test_running_test_is_failed_after_restart() -> None:
     assert data["finished_at"]
 
 
+def test_terminal_history_record_without_finish_time_gets_one() -> None:
+    import app.main as main_module
+
+    # A hand-edited history file can carry a finished record with no
+    # finished_at: only the restart-failed path used to stamp one, so
+    # a completed/failed/cancelled record loaded as-is and the API
+    # returned a finished test with no finish time, contradicting the
+    # schema's "when it reached a terminal state" contract.
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "done-1", "status": "completed", "progress": 100,'
+        ' "result": null, "error": null,'
+        ' "started_at": "2026-12-09T00:00:00+00:00"},'
+        ' {"test_id": "fail-1", "status": "failed", "progress": 10,'
+        ' "result": null, "error": "boom", "finished_at": null},'
+        ' {"test_id": "cx-1", "status": "cancelled", "progress": 50,'
+        ' "result": null, "error": "Cancelled by user."}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    for test_id in ("done-1", "fail-1", "cx-1"):
+        data = client.get(f"/api/speedtest/status/{test_id}").json()
+        assert data["status"] in ("completed", "failed", "cancelled")
+        assert data["finished_at"]
+
+
 def test_completed_record_loads_with_full_progress() -> None:
     import app.main as main_module
 
@@ -891,7 +917,11 @@ def test_history_load_keeps_valid_timestamps_and_drops_bad_ones() -> None:
 
     bad = client.get("/api/speedtest/status/ts-bad").json()
     assert bad["started_at"] is None
-    assert bad["finished_at"] is None
+    # The bad finished_at value is dropped, but a finished record still
+    # needs a finish time: it is stamped on load (see
+    # test_terminal_history_record_without_finish_time_gets_one) rather
+    # than kept as the bad value or left missing.
+    assert bad["finished_at"]
 
 
 def test_status_schema_rejects_progress_outside_0_to_100() -> None:

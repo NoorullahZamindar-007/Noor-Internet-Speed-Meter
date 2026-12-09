@@ -219,10 +219,16 @@ def _load_history() -> None:
             if status in ACTIVE_STATUSES:
                 record["status"] = "failed"
                 record["error"] = "Server restarted while this test was running."
-                # The record is now terminal, so it needs a finish time:
-                # finished_at stayed None and the stamp-once logic in
-                # _update_test can never repair a finished record.
-                record["finished_at"] = record.get("finished_at") or _now_iso()
+            if record["status"] in TERMINAL_STATUSES and record.get("finished_at") is None:
+                # A finished record with no finish time contradicts the
+                # schema's contract (finished_at is when it reached a
+                # terminal state): a hand-edited history file can carry
+                # a completed/failed/cancelled record with finished_at
+                # missing, and only the restart-failed path above used
+                # to stamp one. Stamp it here so every finished record
+                # loaded from disk carries one — the stamp-once logic
+                # in _update_test can never repair a finished record.
+                record["finished_at"] = _now_iso()
             if status == "completed":
                 # Only the history-file path can produce a completed
                 # record below 100% (every live path sets 100 on
