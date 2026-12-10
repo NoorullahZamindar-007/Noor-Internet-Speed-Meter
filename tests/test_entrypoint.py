@@ -128,3 +128,28 @@ def test_entrypoint_unresolvable_host_falls_back_to_localhost(monkeypatch, capsy
     entrypoint.main()
     assert calls["host"] == "127.0.0.1"
     assert "not-a-real-host.invalid" in capsys.readouterr().err
+
+
+def test_entrypoint_main_guard_calls_main(monkeypatch):
+    # The `if __name__ == "__main__": main()` guard was the only line in
+    # main.py the suite never executed: every other test calls main()
+    # directly, so deleting or breaking the guard would have shipped
+    # silently and `python main.py` would do nothing. Execute the file
+    # as __main__ (with uvicorn.run stubbed) and pin that the guard
+    # reaches main() with the documented defaults.
+    import runpy
+    from pathlib import Path
+
+    calls = {}
+    monkeypatch.setattr(
+        entrypoint.uvicorn, "run", lambda *args, **kwargs: calls.update(kwargs)
+    )
+    monkeypatch.delenv("NOOR_SPEEDMETER_RELOAD", raising=False)
+    monkeypatch.delenv("NOOR_SPEEDMETER_HOST", raising=False)
+    monkeypatch.delenv("NOOR_SPEEDMETER_PORT", raising=False)
+    runpy.run_path(
+        str(Path(entrypoint.__file__).resolve()), run_name="__main__"
+    )
+    assert calls["reload"] is False
+    assert calls["host"] == "127.0.0.1"
+    assert calls["port"] == 8000
