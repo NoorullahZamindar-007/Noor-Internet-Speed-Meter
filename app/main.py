@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
@@ -144,22 +143,13 @@ def _sanitize_result(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     try:
-        result = SpeedTestResult(**value).model_dump()
+        # The schema also rejects negative and non-finite metrics:
+        # json.loads accepts NaN/Infinity literals, so a hand-edited
+        # history file can carry them, and they are not valid JSON for
+        # the browser's response.json() either.
+        return SpeedTestResult(**value).model_dump()
     except ValidationError:
         return None
-    # NaN and Infinity pass pydantic's float check, but they are not
-    # valid JSON: the status endpoint would serialize them as bare
-    # NaN/Infinity tokens, which the browser's response.json() rejects,
-    # so a completed test with a poisoned result looked like a
-    # transient poll failure instead of showing its record. Drop it
-    # like any other unusable result — json.loads accepts NaN/Infinity
-    # literals, so a hand-edited history file can carry them.
-    if not all(
-        math.isfinite(result[field])
-        for field in ("download_mbps", "upload_mbps", "ping_ms")
-    ):
-        return None
-    return result
 
 
 def _load_history() -> None:
@@ -179,7 +169,16 @@ def _load_history() -> None:
         return
     with speed_tests_lock:
         speed_tests.clear()
-        for item in raw[-MAX_STORED_TESTS:]:
+        # Collect newest-first until the cap is full of usable records:
+        # slicing the last MAX_STORED_TESTS raw entries first meant junk
+        # or duplicate entries at the end of a hand-edited file crowded
+        # out older valid records even though the cap was never reached,
+        # and a duplicated id kept its first (oldest) position in the
+        # history order while carrying the newest record's data.
+        loaded: dict[str, dict[str, Any]] = {}
+        for item in reversed(raw):
+            if len(loaded) >= MAX_STORED_TESTS:
+                break
             if not isinstance(item, dict):
                 continue
             test_id = item.get("test_id")
@@ -191,6 +190,9 @@ def _load_history() -> None:
                 "failed",
                 "cancelled",
             }:
+                continue
+            if test_id in loaded:
+                # A newer record with this id was already collected.
                 continue
             record: dict[str, Any] = {
                 "test_id": test_id,
@@ -239,6 +241,10 @@ def _load_history() -> None:
                 raw_progress = item.get("progress")
                 if isinstance(raw_progress, (int, float)) and not isinstance(raw_progress, bool):
                     record["progress"] = 100
+            loaded[test_id] = record
+        # Restore oldest-to-newest order for the history endpoint and
+        # for eviction, which both rely on insertion order.
+        for test_id, record in reversed(loaded.items()):
             speed_tests[test_id] = record
 
 

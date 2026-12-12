@@ -10,10 +10,13 @@ class SpeedTestResult(BaseModel):
     # outputs, but a hand-edited history file can carry a negative
     # value, which used to load fine and display as "-5.00 Mbps".
     # Reject it here like the progress range above, so the bad record
-    # is dropped on load instead of reaching the API.
-    download_mbps: float = Field(ge=0)
-    upload_mbps: float = Field(ge=0)
-    ping_ms: float = Field(ge=0)
+    # is dropped on load instead of reaching the API. Infinity needs
+    # its own guard: it satisfies ge=0, but it is not valid JSON, so
+    # it would reach the browser as a bare Infinity token that
+    # response.json() rejects. (NaN already fails ge=0.)
+    download_mbps: float = Field(ge=0, allow_inf_nan=False)
+    upload_mbps: float = Field(ge=0, allow_inf_nan=False)
+    ping_ms: float = Field(ge=0, allow_inf_nan=False)
     server_name: str
     server_location: str
 

@@ -711,6 +711,43 @@ def test_history_load_keeps_only_the_newest_records(monkeypatch) -> None:
     assert list(main_module.speed_tests) == ["test-2", "test-3", "test-4"]
 
 
+def test_history_load_cap_counts_usable_records_not_raw_entries(monkeypatch) -> None:
+    import app.main as main_module
+
+    # The cap used to slice the last MAX_STORED_TESTS raw entries before
+    # filtering, so junk at the end of a hand-edited file crowded out
+    # older valid records even though only three usable records existed.
+    monkeypatch.setattr(main_module, "MAX_STORED_TESTS", 3)
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "test-0", "status": "completed", "progress": 100,'
+        '  "result": null, "error": null},'
+        ' {"test_id": "test-1", "status": "completed", "progress": 100,'
+        '  "result": null, "error": null},'
+        ' {"test_id": "test-2", "status": "completed", "progress": 100,'
+        '  "result": null, "error": null},'
+        ' "junk", {"test_id": 42, "status": "completed"}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+    assert list(main_module.speed_tests) == ["test-0", "test-1", "test-2"]
+
+    # A duplicated id keeps the newest record at the newest position:
+    # it used to carry the newest data but sit at its first position,
+    # so the history order (and eviction order) disagreed with the data.
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "dup-1", "status": "failed", "progress": 10,'
+        '  "result": null, "error": "old"},'
+        ' {"test_id": "other-1", "status": "completed", "progress": 100,'
+        '  "result": null, "error": null},'
+        ' {"test_id": "dup-1", "status": "failed", "progress": 20,'
+        '  "result": null, "error": "new"}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+    assert list(main_module.speed_tests) == ["other-1", "dup-1"]
+    assert main_module.speed_tests["dup-1"]["error"] == "new"
+
+
 def test_start_returns_503_when_executor_shut_down(monkeypatch) -> None:
     import app.main as main_module
 
@@ -810,9 +847,9 @@ def test_history_load_drops_negative_metric_result() -> None:
 def test_history_load_drops_non_finite_result() -> None:
     import app.main as main_module
 
-    # NaN and Infinity pass pydantic's float check, but they are not
-    # valid JSON: the status endpoint would serialize them as bare
-    # NaN/Infinity tokens, which the browser's response.json() rejects,
+    # NaN and Infinity are not valid JSON: the status endpoint would
+    # serialize them as bare NaN/Infinity tokens, which the browser's
+    # response.json() rejects,
     # so a completed test with a poisoned result looked like a
     # transient poll failure instead of showing its record. The result
     # must be dropped like any other unusable one (the frontend already
@@ -835,6 +872,29 @@ def test_history_load_drops_non_finite_result() -> None:
         assert response.status_code == 200
         assert response.json()["status"] == "completed"
         assert response.json()["result"] is None
+
+
+def test_result_schema_rejects_infinite_metrics() -> None:
+    # Infinity satisfies the schema's ge=0 check, so without an explicit
+    # finite guard it passed validation and reached the API as a bare
+    # Infinity token (invalid JSON for the browser). The history-load
+    # path above used to re-check finiteness by hand; the schema is the
+    # API contract, so it must reject it for every metric itself.
+    from pydantic import ValidationError
+
+    from app.schemas import SpeedTestResult
+
+    base = {
+        "download_mbps": 50.0,
+        "upload_mbps": 10.0,
+        "ping_ms": 20.0,
+        "server_name": "s",
+        "server_location": "l",
+    }
+    assert SpeedTestResult(**base).download_mbps == 50.0
+    for field in ("download_mbps", "upload_mbps", "ping_ms"):
+        with pytest.raises(ValidationError):
+            SpeedTestResult(**{**base, field: float("inf")})
 
 
 def test_started_test_carries_start_timestamp(monkeypatch) -> None:
