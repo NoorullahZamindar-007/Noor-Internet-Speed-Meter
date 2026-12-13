@@ -204,3 +204,18 @@ def test_progress_callback_reports_each_stage():
     )
 
     assert seen == [10, 40, 75]
+
+
+def test_huge_int_measurements_fall_back_to_zero():
+    # float(10**400) raises OverflowError, which the TypeError/
+    # ValueError guards missed: one absurd metric failed the whole
+    # test instead of falling back to 0 like None/NaN/inf do.
+    result = _install_fake_speedtest(
+        best_server={"sponsor": "Test ISP", "name": "Kabul", "country": "AF"},
+        ping=10**400,
+        download=10**400,
+    )
+
+    assert result["download_mbps"] == 0.0
+    assert result["ping_ms"] == 0.0
+    assert result["upload_mbps"] == 10.0

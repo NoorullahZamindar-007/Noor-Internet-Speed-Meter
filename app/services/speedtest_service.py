@@ -11,9 +11,10 @@ def _mbps(bits_per_second: float | None) -> float:
     # A failed measurement can come back as None (or a non-numeric value);
     # that used to fail the whole test with a TypeError instead of
     # reporting a 0 Mbps measurement alongside the other results.
+    # OverflowError too: float(10**400) raises it, not ValueError.
     try:
         value = float(bits_per_second) if bits_per_second is not None else 0.0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
     if value != value or value in (float("inf"), float("-inf")):
         return 0.0
@@ -60,7 +61,7 @@ def run_speed_test(progress_callback: Callable[[int], None] | None = None) -> di
         ping = st.results.ping if st.results is not None else None
         try:
             ping_ms = round(float(ping), 2) if ping is not None else 0.0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             ping_ms = 0.0
         # NaN survives float()/round() above, a negative ping is not a
         # measurement, and +inf survives too: unlike download/upload,
