@@ -183,13 +183,22 @@ def _load_history() -> None:
                 continue
             test_id = item.get("test_id")
             status = item.get("status")
-            if not isinstance(test_id, str) or status not in {
-                "pending",
-                "running",
-                "completed",
-                "failed",
-                "cancelled",
-            }:
+            # An empty or slash-containing id loads but can never be
+            # reached through /status/{test_id}; skip it like other
+            # unusable hand-edited records instead of listing a
+            # history entry that always 404s.
+            if (
+                not isinstance(test_id, str)
+                or not test_id
+                or "/" in test_id
+                or status not in {
+                    "pending",
+                    "running",
+                    "completed",
+                    "failed",
+                    "cancelled",
+                }
+            ):
                 continue
             if test_id in loaded:
                 # A newer record with this id was already collected.

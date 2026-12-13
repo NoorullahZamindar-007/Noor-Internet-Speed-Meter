@@ -1000,3 +1000,20 @@ def test_status_schema_rejects_progress_outside_0_to_100() -> None:
         SpeedTestStatus(test_id="x", status="running", progress=-1)
     assert SpeedTestStatus(test_id="x", status="running", progress=100).progress == 100
     assert SpeedTestStatus(test_id="x", status="pending", progress=0).progress == 0
+
+
+def test_history_load_skips_unreachable_test_ids() -> None:
+    # An empty or slash-containing id loaded and listed in history but
+    # could never be fetched through /status/{test_id} (always 404).
+    import app.main as main_module
+
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "a/b", "status": "completed", "progress": 100},'
+        ' {"test_id": "", "status": "completed", "progress": 100},'
+        ' {"test_id": "ok-1", "status": "completed", "progress": 100}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    assert list(main_module.speed_tests) == ["ok-1"]
+    assert client.get("/api/speedtest/status/ok-1").status_code == 200
