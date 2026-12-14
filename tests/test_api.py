@@ -1037,3 +1037,21 @@ def test_history_load_keeps_integral_float_progress() -> None:
     assert client.get("/api/speedtest/status/float-1").json()["progress"] == 50
     assert client.get("/api/speedtest/status/float-2").json()["progress"] == 0
     assert client.get("/api/speedtest/status/float-3").json()["progress"] == 100
+
+
+def test_history_load_drops_blank_timestamps_and_stamps_finished_at() -> None:
+    # A blank-string timestamp is no timestamp: kept as-is it blocked
+    # the load-time stamp, leaving a completed record with
+    # finished_at=" " instead of a real finish time.
+    import app.main as main_module
+
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "blank-ts", "status": "completed", "progress": 100,'
+        ' "started_at": "  ", "finished_at": ""}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    data = client.get("/api/speedtest/status/blank-ts").json()
+    assert data["started_at"] is None
+    assert data["finished_at"] and data["finished_at"].strip()

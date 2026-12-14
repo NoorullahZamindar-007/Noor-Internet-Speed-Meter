@@ -114,9 +114,14 @@ def _sanitize_timestamp(value: Any) -> str | None:
     other JSON value here; the API schema expects a string, so
     anything else would 500 the status endpoint for that record.
     The format itself is not validated — a bad string still parses
-    as a string and the frontend skips dates it cannot parse.
+    as a string and the frontend skips dates it cannot parse. A
+    blank string is no timestamp at all, though: kept as-is it also
+    blocked the load-time stamp that gives every finished record a
+    finished_at, leaving a completed record with finished_at=" ".
     """
-    return value if isinstance(value, str) else None
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value
 
 
 def _sanitize_progress(value: Any) -> int:
