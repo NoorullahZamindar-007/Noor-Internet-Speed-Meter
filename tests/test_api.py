@@ -1017,3 +1017,23 @@ def test_history_load_skips_unreachable_test_ids() -> None:
 
     assert list(main_module.speed_tests) == ["ok-1"]
     assert client.get("/api/speedtest/status/ok-1").status_code == 200
+
+
+def test_history_load_keeps_integral_float_progress() -> None:
+    # Another JSON writer may emit progress as 50.0: that is still a
+    # real percentage, but it used to sanitise to 0, so a failed record
+    # that stopped halfway reloaded at 0%. A non-integral float is not
+    # a percentage and still becomes 0.
+    import app.main as main_module
+
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "float-1", "status": "failed", "progress": 50.0},'
+        ' {"test_id": "float-2", "status": "failed", "progress": 50.5},'
+        ' {"test_id": "float-3", "status": "cancelled", "progress": 150.0}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    assert client.get("/api/speedtest/status/float-1").json()["progress"] == 50
+    assert client.get("/api/speedtest/status/float-2").json()["progress"] == 0
+    assert client.get("/api/speedtest/status/float-3").json()["progress"] == 100

@@ -124,9 +124,19 @@ def _sanitize_progress(value: Any) -> int:
 
     The history file is hand-editable: a value outside the range, a
     float, or a bool (a bool is an int subclass) used to load as-is and
-    reach the API even though progress is a percentage.
+    reach the API even though progress is a percentage. An integral
+    float (50.0, as another JSON writer may emit) is still a real
+    percentage, though: it used to fall to 0, so a failed record that
+    stopped halfway reloaded at 0%. Keep it; a non-integral float,
+    NaN, and infinity are not percentages and still become 0.
     """
-    if isinstance(value, bool) or not isinstance(value, int):
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, float):
+        if not value.is_integer():
+            return 0
+        value = int(value)
+    if not isinstance(value, int):
         return 0
     return max(0, min(100, value))
 
@@ -207,9 +217,10 @@ def _load_history() -> None:
                 "test_id": test_id,
                 "status": status,
                 # A hand-edited history file can carry a progress outside
-                # 0-100 (or a bool/float, which is not an int): it used to
-                # load as-is and reach the API, even though progress is
-                # a percentage. Clamp it; anything unusable becomes 0.
+                # 0-100 (or a bool/non-integral float, which is not a
+                # percentage): it used to load as-is and reach the API,
+                # even though progress is a percentage. Clamp it;
+                # anything unusable becomes 0.
                 "progress": _sanitize_progress(item.get("progress")),
                 # Same class of problem for the result: a dict with a
                 # non-numeric field passed the old "is it a dict" check,
