@@ -33,6 +33,13 @@ executor = ThreadPoolExecutor(max_workers=2)
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    global executor
+    # Shutdown below kills the pool for good: without recreating it,
+    # an in-process lifespan restart (embedded ASGI, reload) left
+    # every later start failing with "cannot schedule new futures
+    # after shutdown", surfaced as a permanent 503.
+    if getattr(executor, "_shutdown", False):
+        executor = ThreadPoolExecutor(max_workers=2)
     _load_history()
     yield
     # Release the pool's threads on shutdown so reloads/restarts do not

@@ -53,6 +53,32 @@ def test_lifespan_shutdown_releases_executor_threads(monkeypatch) -> None:
     assert calls == {"wait": False, "cancel_futures": True}
 
 
+def test_start_works_after_lifespan_restart(monkeypatch) -> None:
+    # Shutdown kills the executor pool; a second lifespan in the same
+    # process used to leave the start endpoint permanently 503ing.
+    from concurrent.futures import ThreadPoolExecutor
+
+    import app.main as main_module
+
+    monkeypatch.setattr(main_module, "executor", ThreadPoolExecutor(max_workers=2))
+    monkeypatch.setattr(
+        "app.main.run_speed_test",
+        lambda progress_callback=None: {
+            "download_mbps": 50.25,
+            "upload_mbps": 12.75,
+            "ping_ms": 23.5,
+            "server_name": "Example Server",
+            "server_location": "City, Country",
+        },
+    )
+    with TestClient(app):
+        pass
+    with TestClient(app) as restarted:
+        response = restarted.post("/api/speedtest/start")
+    assert response.status_code == 200
+    assert response.json()["status"] == "started"
+
+
 def test_start_speedtest(monkeypatch) -> None:
     def fake_run_speed_test(progress_callback=None):
         if progress_callback:
