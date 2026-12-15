@@ -278,6 +278,11 @@ def _load_history() -> None:
         # for eviction, which both rely on insertion order.
         for test_id, record in reversed(loaded.items()):
             speed_tests[test_id] = record
+        # Persist the load-time repairs (restart-failed status, the
+        # finished_at stamp, normalised progress): without this the
+        # file still said "running", so the next restart re-ran the
+        # repair and moved finished_at to that restart's time.
+        _save_history()
 
 
 def _update_test(test_id: str, **changes: Any) -> None:

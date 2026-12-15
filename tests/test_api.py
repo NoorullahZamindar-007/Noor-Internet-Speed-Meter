@@ -654,6 +654,42 @@ def test_running_test_is_failed_after_restart() -> None:
     assert data["finished_at"]
 
 
+def test_load_history_persists_restart_repairs(monkeypatch) -> None:
+    import json
+
+    import app.main as main_module
+
+    # The restart repair used to live only in memory: the file still
+    # said "running", so every later restart re-stamped finished_at
+    # with its own time and the finish time kept drifting.
+    main_module.speed_tests["running-1"] = {
+        "test_id": "running-1", "status": "running", "progress": 50,
+        "result": None, "error": None,
+        "started_at": "2026-12-15T00:00:00+00:00", "finished_at": None,
+    }
+    main_module._save_history()
+    stamps = iter(["2026-12-15T01:00:00+00:00", "2026-12-15T02:00:00+00:00"])
+    monkeypatch.setattr(main_module, "_now_iso", lambda: next(stamps))
+
+    main_module.speed_tests.clear()
+    main_module._load_history()
+    on_disk = json.loads(main_module.HISTORY_FILE.read_text(encoding="utf-8"))
+    assert on_disk[0]["status"] == "failed"
+    assert on_disk[0]["finished_at"] == "2026-12-15T01:00:00+00:00"
+
+    main_module.speed_tests.clear()
+    main_module._load_history()
+    assert main_module.speed_tests["running-1"]["finished_at"] == "2026-12-15T01:00:00+00:00"
+
+
+def test_load_history_without_file_creates_none() -> None:
+    import app.main as main_module
+
+    assert not main_module.HISTORY_FILE.exists()
+    main_module._load_history()
+    assert not main_module.HISTORY_FILE.exists()
+
+
 def test_terminal_history_record_without_finish_time_gets_one() -> None:
     import app.main as main_module
 
