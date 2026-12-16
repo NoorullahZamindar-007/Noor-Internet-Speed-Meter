@@ -1117,3 +1117,42 @@ def test_history_load_drops_blank_timestamps_and_stamps_finished_at() -> None:
     data = client.get("/api/speedtest/status/blank-ts").json()
     assert data["started_at"] is None
     assert data["finished_at"] and data["finished_at"].strip()
+
+
+def test_load_history_corrupt_file_clears_stale_store() -> None:
+    import app.main as main_module
+
+    # On an in-process lifespan restart the store still holds the
+    # previous run's records: a history file deleted or corrupted
+    # between runs used to leave them in place (the early return never
+    # cleared anything), so the "empty history" fallback only held on
+    # a fresh process and the next save rewrote the deleted records.
+    main_module.speed_tests["stale-1"] = {
+        "test_id": "stale-1", "status": "cancelled", "progress": 10,
+        "result": None, "error": "Cancelled by user.",
+    }
+    main_module.cancelled_tests.add("stale-1")
+    main_module.HISTORY_FILE.write_text("{not json", encoding="utf-8")
+    main_module._load_history()
+
+    assert main_module.speed_tests == {}
+    assert main_module.cancelled_tests == set()
+    assert client.get("/api/speedtest/status/stale-1").status_code == 404
+
+
+def test_load_history_rebuilds_cancelled_markers() -> None:
+    import app.main as main_module
+
+    # The cancelled set must mirror the records that actually loaded:
+    # a marker for an id no longer in the file leaked forever, and a
+    # loaded cancelled record needs its marker so a still-queued job
+    # does not start a test the user already cancelled.
+    main_module.cancelled_tests.add("gone-1")
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "cancelled-1", "status": "cancelled", "progress": 10},'
+        ' {"test_id": "done-1", "status": "completed", "progress": 100}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    assert main_module.cancelled_tests == {"cancelled-1"}

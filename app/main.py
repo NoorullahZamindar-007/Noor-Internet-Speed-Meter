@@ -186,8 +186,17 @@ def _load_history() -> None:
     try:
         raw = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return
+        raw = None
     if not isinstance(raw, list):
+        # "Falls back to an empty history" must also hold on an
+        # in-process lifespan restart, where the store still holds the
+        # previous run's records: returning early left them in place,
+        # so a deleted/corrupt history file resurrected its records
+        # (and the next _save_history() rewrote them to disk). The
+        # cancelled markers belong to those records, so they go too.
+        with speed_tests_lock:
+            speed_tests.clear()
+            cancelled_tests.clear()
         return
     with speed_tests_lock:
         speed_tests.clear()
@@ -278,6 +287,17 @@ def _load_history() -> None:
         # for eviction, which both rely on insertion order.
         for test_id, record in reversed(loaded.items()):
             speed_tests[test_id] = record
+        # Rebuild the cancelled markers from what actually loaded: a
+        # stale marker for a record that is no longer in the file
+        # leaked for the life of the process, while a loaded cancelled
+        # record needs its marker so a still-queued job does not start
+        # a test the user already cancelled (see _run_speed_test_job).
+        cancelled_tests.clear()
+        cancelled_tests.update(
+            test_id
+            for test_id, record in speed_tests.items()
+            if record["status"] == "cancelled"
+        )
         # Persist the load-time repairs (restart-failed status, the
         # finished_at stamp, normalised progress): without this the
         # file still said "running", so the next restart re-ran the
