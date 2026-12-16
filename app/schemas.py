@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class SpeedTestResult(BaseModel):
@@ -19,6 +19,20 @@ class SpeedTestResult(BaseModel):
     ping_ms: float = Field(ge=0, allow_inf_nan=False)
     server_name: str
     server_location: str
+
+    @field_validator("download_mbps", "upload_mbps", "ping_ms", mode="before")
+    @classmethod
+    def _reject_bool_metric(cls, value: object) -> object:
+        # A bool is an int subclass, so pydantic happily coerced a
+        # hand-edited history file's "download_mbps": true into
+        # 1.0 Mbps (false into 0.0) — a fabricated measurement, the
+        # same class of bad value as the negative/infinite ones
+        # above. History loading already treats a bool progress as
+        # unusable; metrics get the same treatment here so the bad
+        # result is dropped on load instead of displayed.
+        if isinstance(value, bool):
+            raise ValueError("metric must be a number, not a bool")
+        return value
 
 
 class SpeedTestStartResponse(BaseModel):
@@ -42,3 +56,14 @@ class SpeedTestStatus(BaseModel):
     # of the same test.
     started_at: str | None = None
     finished_at: str | None = None
+
+    @field_validator("progress", mode="before")
+    @classmethod
+    def _reject_bool_progress(cls, value: object) -> object:
+        # Same bool-is-an-int trap as the metrics above: progress=true
+        # coerced to 1% instead of failing validation. History loading
+        # already sanitises it to 0 before it reaches the schema; the
+        # schema itself must not bless it either.
+        if isinstance(value, bool):
+            raise ValueError("progress must be a percentage, not a bool")
+        return value

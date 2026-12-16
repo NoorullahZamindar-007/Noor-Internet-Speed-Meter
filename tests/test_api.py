@@ -1156,3 +1156,43 @@ def test_load_history_rebuilds_cancelled_markers() -> None:
     main_module._load_history()
 
     assert main_module.cancelled_tests == {"cancelled-1"}
+
+
+def test_result_schema_rejects_bool_metrics_and_progress() -> None:
+    from pydantic import ValidationError
+
+    from app.schemas import SpeedTestResult, SpeedTestStatus
+
+    # A bool is an int subclass: "download_mbps": true in a hand-edited
+    # history file coerced to a fabricated 1.0 Mbps instead of dropping
+    # the result like a negative or infinite metric. Progress had the
+    # same trap at schema level (true -> 1%).
+    base = {
+        "download_mbps": 50.0,
+        "upload_mbps": 10.0,
+        "ping_ms": 20.0,
+        "server_name": "s",
+        "server_location": "l",
+    }
+    assert SpeedTestResult(**base).download_mbps == 50.0
+    for field in ("download_mbps", "upload_mbps", "ping_ms"):
+        with pytest.raises(ValidationError):
+            SpeedTestResult(**{**base, field: True})
+    with pytest.raises(ValidationError):
+        SpeedTestStatus(test_id="x", status="running", progress=True)
+
+
+def test_history_load_drops_bool_metric_result() -> None:
+    import app.main as main_module
+
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "bool-metric", "status": "completed", "progress": 100,'
+        ' "result": {"download_mbps": true, "upload_mbps": 1.0, "ping_ms": 1.0,'
+        ' "server_name": "s", "server_location": "l"}, "error": null}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    response = client.get("/api/speedtest/status/bool-metric")
+    assert response.status_code == 200
+    assert response.json()["result"] is None
