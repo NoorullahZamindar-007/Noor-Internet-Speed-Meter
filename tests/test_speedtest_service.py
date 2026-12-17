@@ -206,6 +206,24 @@ def test_progress_callback_reports_each_stage():
     assert seen == [10, 40, 75]
 
 
+def test_bool_measurements_and_server_fields_are_not_values():
+    # A bool is an int subclass: float(True) fabricated a 1.0 ms ping,
+    # and str(True) named the server "True" instead of falling back to
+    # its real name. The API schema already rejects bool metrics; the
+    # service must not manufacture them in the first place.
+    result = _install_fake_speedtest(
+        best_server={"sponsor": True, "name": "Kabul", "country": "AF"},
+        ping=True,
+        download=True,
+    )
+
+    assert result["ping_ms"] == 0.0
+    assert result["download_mbps"] == 0.0
+    assert result["upload_mbps"] == 10.0
+    assert result["server_name"] == "Kabul"
+    assert result["server_location"] == "AF"
+
+
 def test_huge_int_measurements_fall_back_to_zero():
     # float(10**400) raises OverflowError, which the TypeError/
     # ValueError guards missed: one absurd metric failed the whole

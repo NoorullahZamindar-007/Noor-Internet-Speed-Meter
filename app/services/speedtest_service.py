@@ -12,6 +12,10 @@ def _mbps(bits_per_second: float | None) -> float:
     # that used to fail the whole test with a TypeError instead of
     # reporting a 0 Mbps measurement alongside the other results.
     # OverflowError too: float(10**400) raises it, not ValueError.
+    # A bool is an int subclass, not a measurement (the schema rejects
+    # bool metrics for the same reason): float(True) is 1.0.
+    if isinstance(bits_per_second, bool):
+        return 0.0
     try:
         value = float(bits_per_second) if bits_per_second is not None else 0.0
     except (TypeError, ValueError, OverflowError):
@@ -26,8 +30,10 @@ def _mbps(bits_per_second: float | None) -> float:
 def _server_text(value: Any) -> str:
     # Server-list entries are not guaranteed to carry strings: a numeric
     # name or country used to crash str.join with TypeError below and
-    # fail a test whose measurements had all succeeded.
-    if not value:
+    # fail a test whose measurements had all succeeded. A bool is not
+    # a name either: str(True) displayed a server literally called
+    # "True" instead of falling back to the name/Unknown.
+    if not value or isinstance(value, bool):
         return ""
     return str(value).strip()
 
@@ -60,7 +66,13 @@ def run_speed_test(progress_callback: Callable[[int], None] | None = None) -> di
         # AttributeError instead of falling back to 0 ms ping.
         ping = st.results.ping if st.results is not None else None
         try:
-            ping_ms = round(float(ping), 2) if ping is not None else 0.0
+            # A bool ping is not a measurement: float(True) fabricated
+            # a 1.0 ms ping (the schema rejects bool metrics too).
+            ping_ms = (
+                round(float(ping), 2)
+                if ping is not None and not isinstance(ping, bool)
+                else 0.0
+            )
         except (TypeError, ValueError, OverflowError):
             ping_ms = 0.0
         # NaN survives float()/round() above, a negative ping is not a
