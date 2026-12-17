@@ -86,12 +86,15 @@ def run_speed_test(progress_callback: Callable[[int], None] | None = None) -> di
         server_name = _server_text(best_server.get("sponsor")) or _server_text(best_server.get("name")) or "Unknown"
         # When no sponsor is reported, server_name already is the server's
         # name; repeating it in the location ("Kabul (Kabul, AF)") is
-        # redundant, so drop any location part that duplicates it.
-        server_location = ", ".join(
-            part
-            for part in [_server_text(best_server.get("name")), _server_text(best_server.get("country"))]
-            if part and part != server_name
-        )
+        # redundant, so drop any location part that duplicates it. The
+        # parts can also duplicate each other (a server whose name and
+        # country are both "Kabul" rendered "Kabul, Kabul"), so keep
+        # each distinct part once, in order.
+        location_parts: list[str] = []
+        for part in [_server_text(best_server.get("name")), _server_text(best_server.get("country"))]:
+            if part and part != server_name and part not in location_parts:
+                location_parts.append(part)
+        server_location = ", ".join(location_parts)
 
         return {
             "download_mbps": download_mbps,

@@ -167,6 +167,19 @@ def test_location_does_not_repeat_server_name_when_sponsor_missing():
     assert result["server_location"] == "AF"
 
 
+def test_location_does_not_repeat_a_part_that_matches_the_country():
+    # The dedup against server_name did not cover the parts repeating
+    # each other: a server whose name and country are both "Kabul"
+    # (with a distinct sponsor) rendered location "Kabul, Kabul".
+    result = _install_fake_speedtest(
+        best_server={"sponsor": "Test ISP", "name": "Kabul", "country": "Kabul"},
+        ping=12.0,
+    )
+
+    assert result["server_name"] == "Test ISP"
+    assert result["server_location"] == "Kabul"
+
+
 def test_non_string_server_fields_are_coerced_not_crashed():
     # A malformed server list can report numeric name/country values;
     # those used to crash str.join and fail a test whose measurements
