@@ -20,6 +20,16 @@ class SpeedTestResult(BaseModel):
     server_name: str
     server_location: str
 
+    @field_validator("server_name", "server_location", mode="after")
+    @classmethod
+    def _normalise_server_text(cls, value: str) -> str:
+        # The service strips these and falls back to "Unknown", but a
+        # hand-edited history file can carry a blank or padded value:
+        # "   " is truthy, so the frontend's `|| "Unknown"` fallback
+        # never fired and the result rendered as "   (   )". Trim it
+        # here, where the API contract lives, like the metrics above.
+        return value.strip() or "Unknown"
+
     @field_validator("download_mbps", "upload_mbps", "ping_ms", mode="before")
     @classmethod
     def _reject_bool_metric(cls, value: object) -> object:

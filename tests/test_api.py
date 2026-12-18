@@ -1196,3 +1196,21 @@ def test_history_load_drops_bool_metric_result() -> None:
     response = client.get("/api/speedtest/status/bool-metric")
     assert response.status_code == 200
     assert response.json()["result"] is None
+
+
+def test_result_schema_normalises_blank_server_text() -> None:
+    from app.schemas import SpeedTestResult
+
+    # A blank server name/location from a hand-edited history file is
+    # truthy, so the frontend's `|| "Unknown"` fallback never fired and
+    # the result rendered as "   (   )". The schema trims padded text
+    # and falls back to "Unknown" for a blank value, like the service.
+    result = SpeedTestResult(
+        download_mbps=50.0,
+        upload_mbps=10.0,
+        ping_ms=20.0,
+        server_name="   ",
+        server_location="  Kabul, AF  ",
+    )
+    assert result.server_name == "Unknown"
+    assert result.server_location == "Kabul, AF"
