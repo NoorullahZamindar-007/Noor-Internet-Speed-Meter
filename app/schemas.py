@@ -67,6 +67,18 @@ class SpeedTestStatus(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
 
+    @field_validator("error", mode="after")
+    @classmethod
+    def _normalise_error(cls, value: str | None) -> str | None:
+        # Same blank-text trap as the server fields above: a hand-edited
+        # history file can carry error="   ", which is truthy, so the
+        # frontend's `data.error || "Speed test failed."` fallback never
+        # fired and a failed test showed an empty error box. Trim it
+        # here, where the API contract lives; blank means no error text.
+        if value is None:
+            return None
+        return value.strip() or None
+
     @field_validator("progress", mode="before")
     @classmethod
     def _reject_bool_progress(cls, value: object) -> object:

@@ -1214,3 +1214,18 @@ def test_result_schema_normalises_blank_server_text() -> None:
     )
     assert result.server_name == "Unknown"
     assert result.server_location == "Kabul, AF"
+
+
+def test_status_schema_normalises_blank_error() -> None:
+    from app.schemas import SpeedTestStatus
+
+    # A blank error from a hand-edited history file is truthy, so the
+    # frontend's `data.error || "Speed test failed."` fallback never
+    # fired and a failed test showed an empty error box. The schema
+    # trims padded text and reports a blank value as no error, like
+    # the server fields in SpeedTestResult.
+    blank = SpeedTestStatus(test_id="x", status="failed", progress=0, error="   ")
+    assert blank.error is None
+    padded = SpeedTestStatus(test_id="x", status="failed", progress=0, error="  boom  ")
+    assert padded.error == "boom"
+    assert SpeedTestStatus(test_id="x", status="completed", progress=100).error is None
