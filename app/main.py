@@ -125,10 +125,13 @@ def _sanitize_timestamp(value: Any) -> str | None:
     blank string is no timestamp at all, though: kept as-is it also
     blocked the load-time stamp that gives every finished record a
     finished_at, leaving a completed record with finished_at=" ".
+    A padded timestamp (" 2026-... ") is kept trimmed for the same
+    reason: the browser's Date parser rejects the padded form as an
+    Invalid Date, so the past-tests list silently dropped its time.
     """
     if not isinstance(value, str) or not value.strip():
         return None
-    return value
+    return value.strip()
 
 
 def _sanitize_progress(value: Any) -> int:

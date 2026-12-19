@@ -1229,3 +1229,23 @@ def test_status_schema_normalises_blank_error() -> None:
     padded = SpeedTestStatus(test_id="x", status="failed", progress=0, error="  boom  ")
     assert padded.error == "boom"
     assert SpeedTestStatus(test_id="x", status="completed", progress=100).error is None
+
+
+def test_history_load_trims_padded_timestamps() -> None:
+    # A padded timestamp in a hand-edited history file loaded as-is,
+    # but the browser's Date parser rejects " 2026-... " as an Invalid
+    # Date, so the past-tests list silently dropped the run's time.
+    # Trim it on load like the blank-string case above.
+    import app.main as main_module
+
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "padded-ts", "status": "completed", "progress": 100,'
+        ' "started_at": " 2026-11-22T02:00:00+00:00 ",'
+        ' "finished_at": "  2026-11-22T02:01:30+00:00  "}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    data = client.get("/api/speedtest/status/padded-ts").json()
+    assert data["started_at"] == "2026-11-22T02:00:00+00:00"
+    assert data["finished_at"] == "2026-11-22T02:01:30+00:00"
