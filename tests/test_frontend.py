@@ -1,0 +1,162 @@
+"""Behavioural tests for app/static/js/app.js, run under Node.
+
+The script is loaded in a vm with stubbed DOM/fetch so the async
+races around cancelling and restarting a test can be driven
+deterministically. Skipped when Node is not available; the Python
+suite must not depend on it.
+"""
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+APP_JS = Path(__file__).resolve().parent.parent / "app" / "static" / "js" / "app.js"
+
+HARNESS = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[2], "utf8");
+const flush = async () => { await new Promise((r) => setImmediate(r)); };
+
+function makeElement() {
+  return {
+    disabled: false, hidden: false, textContent: "", style: {},
+    width: 640, height: 180, clientWidth: 640, _click: null,
+    setAttribute() {},
+    addEventListener(event, fn) { if (event === "click") this._click = fn; },
+    replaceChildren() {}, appendChild() {},
+    getContext() { return null; },
+  };
+}
+
+function loadApp() {
+  const elements = {};
+  const pending = {};
+  const startIds = ["test-A", "test-B"];
+  const fetchStub = (url) => {
+    if (url === "/api/speedtest/history") {
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }
+    if (url === "/api/speedtest/start") {
+      const id = startIds.shift();
+      return Promise.resolve({
+        ok: true, headers: { get: () => null },
+        json: async () => ({ test_id: id }),
+      });
+    }
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    pending[url] = { promise, resolve };
+    return promise;
+  };
+  vm.runInNewContext(code, {
+    document: {
+      getElementById: (id) => (elements[id] ??= makeElement()),
+      createElement: () => makeElement(),
+    },
+    window: { addEventListener() {}, devicePixelRatio: 1 },
+    fetch: fetchStub,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout, clearTimeout, console,
+  });
+  return { elements, pending };
+}
+
+const completed = {
+  ok: true, status: 200,
+  json: async () => ({
+    status: "completed", progress: 100,
+    result: { download_mbps: 50, upload_mbps: 10, ping_ms: 12,
+              server_name: "ISP", server_location: "Kabul" },
+  }),
+};
+
+// Poll for A still in flight when the cancel lands; the user starts
+// B; then A's poll resolves "completed" and must not finish B.
+async function stalePoll() {
+  const { elements, pending } = loadApp();
+  await flush();
+  const startA = elements.startButton._click();
+  await flush(); await flush();
+  const cancelA = elements.cancelButton._click();
+  await flush();
+  pending["/api/speedtest/cancel/test-A"].resolve({ ok: true, status: 200 });
+  await flush(); await flush();
+  await cancelA.catch(() => {});
+  if (elements.startButton.disabled) throw new Error("1: start not re-enabled");
+  const startB = elements.startButton._click();
+  await flush(); await flush();
+  if (!elements.startButton.disabled) throw new Error("1: B not running");
+  pending["/api/speedtest/status/test-A"].resolve(completed);
+  await flush(); await flush();
+  await startA.catch(() => {});
+  if (!elements.startButton.disabled) throw new Error("1: stale poll finished B");
+  if (elements.statusText.textContent === "Speed test completed.") {
+    throw new Error("1: stale poll overwrote B's status");
+  }
+  startB.catch(() => {});
+}
+
+// Cancel response for A is slow; the poll reports the cancellation
+// first, the user starts B, then the cancel response lands and must
+// not finish B (which then completes normally).
+async function staleCancel() {
+  const { elements, pending } = loadApp();
+  await flush();
+  const startA = elements.startButton._click();
+  await flush(); await flush();
+  const cancelA = elements.cancelButton._click();
+  await flush();
+  pending["/api/speedtest/status/test-A"].resolve({
+    ok: true, status: 200,
+    json: async () => ({ status: "cancelled", progress: 10 }),
+  });
+  await flush(); await flush();
+  await startA.catch(() => {});
+  if (elements.startButton.disabled) throw new Error("2: start not re-enabled");
+  const startB = elements.startButton._click();
+  await flush(); await flush();
+  if (!pending["/api/speedtest/status/test-B"]) {
+    throw new Error("2: poll B not started");
+  }
+  pending["/api/speedtest/cancel/test-A"].resolve({ ok: true, status: 200 });
+  await flush(); await flush();
+  await cancelA.catch(() => {});
+  if (!elements.startButton.disabled) throw new Error("2: stale cancel finished B");
+  if (elements.statusText.textContent === "Speed test cancelled.") {
+    throw new Error("2: stale cancel overwrote B's status");
+  }
+  pending["/api/speedtest/status/test-B"].resolve(completed);
+  await flush(); await flush();
+  await startB.catch(() => {});
+  if (elements.statusText.textContent !== "Speed test completed.") {
+    throw new Error("2: B did not complete: " + elements.statusText.textContent);
+  }
+}
+
+(async () => { await stalePoll(); await staleCancel(); })()
+  .catch((err) => { console.error(err.message); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_stale_poll_and_cancel_responses_do_not_finish_a_newer_test(tmp_path):
+    # Cancelling test A and immediately starting test B left two slow
+    # responses for A (its in-flight poll, its cancel request) that
+    # could land after B started: both called finish(), which killed
+    # B's polling and re-enabled Start while B still ran server-side.
+    # pollingActive alone could not tell them apart, because B had
+    # set it true again.
+    harness = tmp_path / "stale_response_harness.js"
+    harness.write_text(HARNESS, encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(harness), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr

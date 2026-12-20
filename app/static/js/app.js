@@ -261,6 +261,9 @@ async function pollStatus(testId) {
   try {
     response = await fetch(`/api/speedtest/status/${testId}`);
   } catch (_) {
+    // A stale poll (see below) must not count toward the new test's
+    // failure limit or throw into its interval handler.
+    if (testId !== currentTestId) return false;
     // A momentary network blip (a dropped Wi-Fi second, a 502/503)
     // must not kill the whole test: the server keeps running, so
     // just let the next 1 s tick retry. But a server that is gone
@@ -278,7 +281,12 @@ async function pollStatus(testId) {
   }
   // Any response at all means the server is reachable again.
   consecutiveFetchFailures = 0;
-  if (!pollingActive) return false;
+  // This poll may have been in flight while the user cancelled this
+  // test and already started another: pollingActive is true again
+  // (for the new test), so it alone cannot tell a stale response
+  // apart. Applying it would show the old test's result and call
+  // finish(), killing the new test's polling while it still runs.
+  if (!pollingActive || testId !== currentTestId) return false;
   if (response.status === 404) {
     // The record is gone (a server restart wipes the in-memory
     // store, or it was evicted past the history cap): retrying
@@ -302,9 +310,14 @@ async function pollStatus(testId) {
     // to throw out of here and kill the whole poll via the interval's
     // .catch, even though the test was still running fine server-side.
     // Treat it like any other transient poll failure instead.
+    if (testId !== currentTestId) return false;
     noteTransientPollError();
     return false;
   }
+  // Parsing the body awaited too: re-check staleness before applying
+  // anything (or throwing) on behalf of a test that is no longer the
+  // one being polled.
+  if (!pollingActive || testId !== currentTestId) return false;
   if (!data || typeof data !== "object" || !["pending", "running", "completed", "failed", "cancelled"].includes(data.status)) {
     // A well-formed body with an unusable shape (a JSON string from a
     // proxy, or a status this client does not know): same treatment —
@@ -361,13 +374,19 @@ async function pollStatus(testId) {
 
 cancelButton.addEventListener("click", async () => {
   if (!currentTestId) return;
+  const testId = currentTestId;
   try {
-    const response = await fetch(`/api/speedtest/cancel/${currentTestId}`, { method: "POST" });
+    const response = await fetch(`/api/speedtest/cancel/${testId}`, { method: "POST" });
     if (!response.ok) {
       // Already finished, failed, or gone: the poll resolves the real
       // state on its next tick, so there is nothing to show here.
       return;
     }
+    // A slow cancel response can land after the poll already saw the
+    // cancellation, finish() re-enabled Start, and the user began a
+    // new test: finishing again here would kill that new test's
+    // polling. Only the test this click cancelled may be finished.
+    if (currentTestId !== testId) return;
     statusText.textContent = "Speed test cancelled.";
     finish();
   } catch (_) {
