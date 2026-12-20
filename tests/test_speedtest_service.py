@@ -6,7 +6,7 @@ import types
 import pytest
 
 
-def _install_fake_speedtest(best_server, ping, download=50_000_000, upload=10_000_000, raise_on=None, progress_callback=None, results_missing=False):
+def _install_fake_speedtest(best_server, ping, download=50_000_000, upload=10_000_000, raise_on=None, progress_callback=None, results_missing=False, error_message=None):
     """Install a fake ``speedtest`` module, then import the service fresh.
 
     raise_on names a step ("download", "upload", "best_server") whose
@@ -33,7 +33,9 @@ def _install_fake_speedtest(best_server, ping, download=50_000_000, upload=10_00
 
         def download(self):
             if raise_on == "download":
-                raise ConnectionError("network down")
+                raise ConnectionError(
+                    "network down" if error_message is None else error_message
+                )
             return download
 
         def upload(self):
@@ -250,3 +252,14 @@ def test_huge_int_measurements_fall_back_to_zero():
     assert result["download_mbps"] == 0.0
     assert result["ping_ms"] == 0.0
     assert result["upload_mbps"] == 10.0
+
+
+def test_empty_library_error_message_falls_back_to_exception_type():
+    # A bare ConnectionError() stringifies to "": wrapping it verbatim
+    # produced "Speed test failed: ", which is non-blank, so the
+    # frontend's fallback message never fired and the user saw a
+    # dangling colon with no reason. The wrap must name the type.
+    with pytest.raises(RuntimeError, match="Speed test failed: ConnectionError"):
+        _install_fake_speedtest(
+            best_server={}, ping=10, raise_on="download", error_message=""
+        )

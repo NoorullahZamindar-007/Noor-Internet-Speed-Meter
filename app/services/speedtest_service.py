@@ -104,4 +104,11 @@ def run_speed_test(progress_callback: Callable[[int], None] | None = None) -> di
             "server_location": server_location or "Unknown",
         }
     except Exception as exc:
-        raise RuntimeError(f"Speed test failed: {exc}") from exc
+        # Some library failures carry no message at all (a bare
+        # ConnectionError/TimeoutError): interpolating it produced
+        # "Speed test failed: ", which is non-blank, so the
+        # frontend's fallback message never fired and the user got a
+        # dangling colon with no reason. Name the exception type
+        # instead so the error always says something.
+        detail = str(exc).strip() or type(exc).__name__
+        raise RuntimeError(f"Speed test failed: {detail}") from exc
