@@ -1249,3 +1249,29 @@ def test_history_load_trims_padded_timestamps() -> None:
     data = client.get("/api/speedtest/status/padded-ts").json()
     assert data["started_at"] == "2026-11-22T02:00:00+00:00"
     assert data["finished_at"] == "2026-11-22T02:01:30+00:00"
+
+
+def test_history_load_replaces_lone_surrogates_instead_of_500ing() -> None:
+    # json.loads accepts a lone surrogate ("\ud800" with no matching
+    # low half), so a hand-edited history file can carry one in the
+    # server name or error text. It is not encodable as UTF-8, so the
+    # status and history endpoints used to 500 when encoding the
+    # response — one bad record broke the whole history list. The
+    # schema replaces it with U+FFFD instead.
+    import app.main as main_module
+
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "surrogate", "status": "completed", "progress": 100,'
+        ' "result": {"download_mbps": 50, "upload_mbps": 10, "ping_ms": 20,'
+        ' "server_name": "ISP \\ud800?", "server_location": "Kabul"},'
+        ' "error": "bad \\udfff"}]',
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    response = client.get("/api/speedtest/status/surrogate")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["result"]["server_name"] == "ISP �?"
+    assert data["error"] == "bad �"
+    assert client.get("/api/speedtest/history").status_code == 200

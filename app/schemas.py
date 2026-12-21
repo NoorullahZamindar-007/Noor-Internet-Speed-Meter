@@ -1,8 +1,20 @@
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
+
+
+def _replace_lone_surrogates(value: str) -> str:
+    # JSON text can carry a lone surrogate ("\ud800" with no matching
+    # low half) — json.loads accepts it, and a hand-edited history
+    # file or a misbehaving speedtest server can produce one. It is
+    # not encodable as UTF-8, so it used to 500 the status endpoint
+    # (and the whole history list, for one bad record) when the
+    # response body was encoded. Replace it like any other
+    # unrepresentable character instead of failing the request.
+    return re.sub(r"[\ud800-\udfff]", "�", value)
 
 
 class SpeedTestResult(BaseModel):
@@ -28,7 +40,7 @@ class SpeedTestResult(BaseModel):
         # "   " is truthy, so the frontend's `|| "Unknown"` fallback
         # never fired and the result rendered as "   (   )". Trim it
         # here, where the API contract lives, like the metrics above.
-        return value.strip() or "Unknown"
+        return _replace_lone_surrogates(value).strip() or "Unknown"
 
     @field_validator("download_mbps", "upload_mbps", "ping_ms", mode="before")
     @classmethod
@@ -77,7 +89,17 @@ class SpeedTestStatus(BaseModel):
         # here, where the API contract lives; blank means no error text.
         if value is None:
             return None
-        return value.strip() or None
+        return _replace_lone_surrogates(value).strip() or None
+
+    @field_validator("test_id", "started_at", "finished_at", mode="after")
+    @classmethod
+    def _clean_id_and_timestamps(cls, value: str | None) -> str | None:
+        # Same lone-surrogate trap as the error text above: a
+        # hand-edited history file can carry one in the id or a
+        # timestamp, and either 500d the whole history response.
+        if value is None:
+            return None
+        return _replace_lone_surrogates(value)
 
     @field_validator("progress", mode="before")
     @classmethod
