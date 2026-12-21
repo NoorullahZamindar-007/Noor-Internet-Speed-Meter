@@ -54,13 +54,22 @@ function setProgress(progress) {
   progressWrap.setAttribute("aria-valuenow", String(clamped));
 }
 
-// Format one result metric: a missing or non-numeric value (e.g. a
-// malformed status payload) used to throw on .toFixed below, aborting
-// the poll with a generic error even though the test had completed.
-function fmtMetric(value) {
-  if (value === null || value === undefined || value === "") return "--";
+// One usable result metric, or null: metrics are physical quantities,
+// so a negative value is not a measurement, and a bool is not one
+// either (Number(true) fabricated 1.00 Mbps, the same trap the API
+// schema rejects server-side). A missing or non-numeric value (e.g.
+// a malformed status payload) is unusable too — it used to throw on
+// .toFixed in fmtMetric, aborting the poll with a generic error even
+// though the test had completed.
+function metricValue(value) {
+  if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;
   const num = Number(value);
-  return Number.isFinite(num) ? num.toFixed(2) : "--";
+  return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
+function fmtMetric(value) {
+  const num = metricValue(value);
+  return num === null ? "--" : num.toFixed(2);
 }
 
 function resetResults() {
@@ -152,9 +161,12 @@ function renderHistoryChart(tests) {
   historyChart.width = Math.max(1, Math.round(width * dpr));
   historyChart.height = Math.max(1, Math.round(height * dpr));
   context.scale(dpr, dpr);
+  // Same metric guard as the list: an infinite value made maxValue
+  // infinite and every bar height NaN, and a negative one drew a
+  // bar below the baseline. Unusable values chart as 0.
   const values = completed.flatMap((test) => [
-    Number(test.result.download_mbps) || 0,
-    Number(test.result.upload_mbps) || 0,
+    metricValue(test.result.download_mbps) ?? 0,
+    metricValue(test.result.upload_mbps) ?? 0,
   ]);
   // Guard the scale against a non-numeric or all-zero set: without the
   // Math.max(1, ...) floor a 0 Mbps run would divide by zero and draw
@@ -165,8 +177,8 @@ function renderHistoryChart(tests) {
   const barWidth = Math.max(4, groupWidth / 4);
   completed.forEach((test, index) => {
     const groupX = index * groupWidth;
-    const downloadHeight = ((Number(test.result.download_mbps) || 0) / maxValue) * plotHeight;
-    const uploadHeight = ((Number(test.result.upload_mbps) || 0) / maxValue) * plotHeight;
+    const downloadHeight = ((metricValue(test.result.download_mbps) ?? 0) / maxValue) * plotHeight;
+    const uploadHeight = ((metricValue(test.result.upload_mbps) ?? 0) / maxValue) * plotHeight;
     context.fillStyle = "#0f8b8d";
     context.fillRect(groupX + groupWidth / 2 - barWidth - 2, height - downloadHeight, barWidth, downloadHeight);
     context.fillStyle = "#5aa469";

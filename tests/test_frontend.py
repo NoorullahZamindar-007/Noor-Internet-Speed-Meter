@@ -160,3 +160,95 @@ def test_stale_poll_and_cancel_responses_do_not_finish_a_newer_test(tmp_path):
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+BAD_METRICS_HARNESS = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[2], "utf8");
+const flush = async () => { await new Promise((r) => setImmediate(r)); };
+
+const items = [];
+const rects = [];
+function makeElement(id) {
+  return {
+    disabled: false, hidden: false, textContent: "", style: {},
+    width: 640, height: 180, clientWidth: 640,
+    setAttribute() {},
+    addEventListener() {},
+    replaceChildren() { items.length = 0; },
+    appendChild(child) { items.push(child.textContent); },
+    getContext() {
+      return {
+        fillStyle: "",
+        scale() {},
+        fillRect(x, y, w, h) { rects.push({ x, y, w, h }); },
+      };
+    },
+  };
+}
+
+const elements = {};
+vm.runInNewContext(code, {
+  document: {
+    getElementById: (id) => (elements[id] ??= makeElement(id)),
+    createElement: () => makeElement("li"),
+  },
+  window: { addEventListener() {}, devicePixelRatio: 1 },
+  fetch: (url) => {
+    if (url === "/api/speedtest/history") {
+      return Promise.resolve({
+        ok: true,
+        json: async () => [
+          { status: "completed", finished_at: "2026-12-21T00:00:00+00:00",
+            result: { download_mbps: -5, upload_mbps: true, ping_ms: Infinity,
+                      server_name: "ISP", server_location: "Kabul" } },
+          { status: "completed", finished_at: "2026-12-20T00:00:00+00:00",
+            result: { download_mbps: 50, upload_mbps: 10, ping_ms: 12,
+                      server_name: "ISP", server_location: "Kabul" } },
+        ],
+      });
+    }
+    return Promise.reject(new Error("unexpected fetch " + url));
+  },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  setTimeout, clearTimeout, console,
+});
+
+(async () => {
+  await flush(); await flush();
+  if (items.length !== 2) throw new Error("expected 2 history items, got " + items.length);
+  if (!items[0].startsWith("-- Mbps down · -- Mbps up · -- ms ping")) {
+    throw new Error("bad metrics not blanked: " + items[0]);
+  }
+  if (!items[1].startsWith("50.00 Mbps down · 10.00 Mbps up · 12.00 ms ping")) {
+    throw new Error("good metrics changed: " + items[1]);
+  }
+  for (const rect of rects) {
+    if (!Number.isFinite(rect.h) || rect.h < 0 || !Number.isFinite(rect.y)) {
+      throw new Error("chart drew a non-finite/negative bar: " + JSON.stringify(rect));
+    }
+  }
+  if (!rects.some((rect) => rect.h > 0)) throw new Error("chart drew no real bars");
+})().catch((err) => { console.error(err.message); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_negative_bool_and_infinite_metrics_are_not_displayed_or_charted(tmp_path):
+    # Metrics are physical quantities: a malformed payload's -5 Mbps
+    # rendered as "-5.00", a bool fabricated 1.00 (Number(true)), and
+    # an infinite value made the chart's scale infinite so every bar
+    # height was NaN. Unusable metrics now show "--" and chart as 0,
+    # matching the API schema's server-side rejection.
+    harness = tmp_path / "bad_metrics_harness.js"
+    harness.write_text(BAD_METRICS_HARNESS, encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(harness), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
