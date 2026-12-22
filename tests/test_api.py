@@ -1275,3 +1275,28 @@ def test_history_load_replaces_lone_surrogates_instead_of_500ing() -> None:
     assert data["result"]["server_name"] == "ISP �?"
     assert data["error"] == "bad �"
     assert client.get("/api/speedtest/history").status_code == 200
+
+
+def test_load_history_deeply_nested_file_loads_empty() -> None:
+    # A hand-edited history file nested thousands of levels deep
+    # ("[[[[...]]]]") makes json.loads raise RecursionError, not
+    # ValueError: it used to crash startup instead of falling back
+    # to an empty history like other corrupt files.
+    import app.main as main_module
+
+    main_module.speed_tests["stale"] = {
+        "test_id": "stale",
+        "status": "completed",
+        "progress": 100,
+        "result": None,
+        "error": None,
+        "started_at": None,
+        "finished_at": None,
+    }
+    main_module.HISTORY_FILE.write_text(
+        "[" * 5000 + "]" * 5000, encoding="utf-8"
+    )
+    main_module._load_history()
+
+    assert main_module.speed_tests == {}
+    assert client.get("/api/speedtest/history").json() == []

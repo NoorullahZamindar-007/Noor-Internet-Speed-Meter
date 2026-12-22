@@ -188,7 +188,12 @@ def _load_history() -> None:
     """
     try:
         raw = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
+        # RecursionError too: a hand-edited file nested thousands of
+        # levels deep ("[[[[...]]]]") blows the JSON decoder's stack
+        # instead of raising ValueError, and used to crash startup
+        # rather than fall back to an empty history like other
+        # corrupt files.
         raw = None
     if not isinstance(raw, list):
         # "Falls back to an empty history" must also hold on an
