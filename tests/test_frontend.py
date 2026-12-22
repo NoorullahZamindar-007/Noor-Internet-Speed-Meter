@@ -252,3 +252,124 @@ def test_negative_bool_and_infinite_metrics_are_not_displayed_or_charted(tmp_pat
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+DEADLINE_HARNESS = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[2], "utf8");
+const flush = async () => { await new Promise((r) => setImmediate(r)); };
+
+function makeElement() {
+  return {
+    disabled: false, hidden: false, textContent: "", style: {},
+    width: 640, height: 180, clientWidth: 640, _click: null,
+    setAttribute() {},
+    addEventListener(event, fn) { if (event === "click") this._click = fn; },
+    replaceChildren() {}, appendChild() {},
+    getContext() { return null; },
+  };
+}
+
+const elements = {};
+const pending = {};
+const intervals = [];
+const startIds = ["test-A", "test-B"];
+let fakeNow = 0;
+class FakeDate extends Date { static now() { return fakeNow; } }
+const fetchStub = (url) => {
+  if (url === "/api/speedtest/history") {
+    return Promise.resolve({ ok: true, json: async () => [] });
+  }
+  if (url === "/api/speedtest/start") {
+    const id = startIds.shift();
+    return Promise.resolve({
+      ok: true, headers: { get: () => null },
+      json: async () => ({ test_id: id }),
+    });
+  }
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  (pending[url] ??= []).push(resolve);
+  return promise;
+};
+vm.runInNewContext(code, {
+  document: {
+    getElementById: (id) => (elements[id] ??= makeElement()),
+    createElement: () => makeElement(),
+  },
+  window: { addEventListener() {}, devicePixelRatio: 1 },
+  fetch: fetchStub,
+  Date: FakeDate,
+  setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+  clearInterval: () => {},
+  setTimeout, clearTimeout, console,
+});
+
+const running = {
+  ok: true, status: 200,
+  json: async () => ({ status: "running", progress: 40 }),
+};
+
+(async () => {
+  await flush();
+  const startA = elements.startButton._click();
+  await flush(); await flush();
+  pending["/api/speedtest/status/test-A"][0](running);
+  await flush(); await flush();
+  await startA.catch(() => {});
+  // Past the 10-minute poll deadline: the interval tick (the second
+  // interval; the first is the elapsed timer) starts one final poll
+  // for A, which stays in flight.
+  fakeNow = 10 * 60 * 1000 + 1;
+  intervals[1]();
+  await flush();
+  if (!pending["/api/speedtest/status/test-A"][1]) {
+    throw new Error("deadline poll for A not started");
+  }
+  // The user cancels A and immediately starts B while that final
+  // poll is still in flight.
+  const cancelA = elements.cancelButton._click();
+  await flush();
+  pending["/api/speedtest/cancel/test-A"][0]({ ok: true, status: 200 });
+  await flush(); await flush();
+  await cancelA.catch(() => {});
+  const startB = elements.startButton._click();
+  await flush(); await flush();
+  await startB.catch(() => {});
+  if (!elements.startButton.disabled) throw new Error("B not running");
+  // A's deadline poll now resolves "still running": it must not
+  // declare a timeout and finish B.
+  pending["/api/speedtest/status/test-A"][1](running);
+  await flush(); await flush();
+  if (!elements.startButton.disabled) {
+    throw new Error("stale deadline poll finished B");
+  }
+  if (elements.statusText.textContent === "Speed test timed out.") {
+    throw new Error("stale deadline poll overwrote B's status");
+  }
+  if (elements.errorBox.textContent.includes("taking too long")) {
+    throw new Error("stale deadline poll showed its timeout error");
+  }
+})().catch((err) => { console.error(err.message); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_stale_deadline_poll_does_not_finish_a_newer_test(tmp_path):
+    # The poll-deadline branch does one final status read before
+    # declaring a timeout. That read can still be in flight while
+    # the user cancels the test and starts another: pollingActive
+    # is true again for the new test, so the deadline handler's
+    # pollingActive-only check let the stale timeout call finish()
+    # and kill the newer test's polling.
+    harness = tmp_path / "deadline_harness.js"
+    harness.write_text(DEADLINE_HARNESS, encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(harness), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr

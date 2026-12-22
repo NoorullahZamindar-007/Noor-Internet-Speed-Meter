@@ -464,7 +464,12 @@ startButton.addEventListener("click", async () => {
         // test on its own, so wait for the next tick then.
         if (pollInFlight) return;
         pollStatus(data.test_id).then((settled) => {
-          if (!pollingActive) return;
+          // This final poll can still be in flight while the user
+          // cancels this test and starts another: pollingActive is
+          // true again (for the new test), so it alone cannot tell
+          // this stale deadline apart — without the id check, the
+          // timeout below finished the new test while it still ran.
+          if (!pollingActive || currentTestId !== data.test_id) return;
           if (!settled) {
             errorBox.textContent = "The speed test is taking too long. Please try again.";
             errorBox.hidden = false;
@@ -472,6 +477,7 @@ startButton.addEventListener("click", async () => {
             finish();
           }
         }).catch((error) => {
+          if (!pollingActive || currentTestId !== data.test_id) return;
           errorBox.textContent = error.message;
           errorBox.hidden = false;
           finish();
@@ -479,6 +485,9 @@ startButton.addEventListener("click", async () => {
         return;
       }
       pollStatus(data.test_id).catch((error) => {
+        // Same stale-response guard: a rejection landing after a
+        // cancel-and-restart must not finish the newer test.
+        if (!pollingActive || currentTestId !== data.test_id) return;
         errorBox.textContent = error.message;
         errorBox.hidden = false;
         finish();
