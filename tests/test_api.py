@@ -1065,13 +1065,16 @@ def test_status_schema_rejects_progress_outside_0_to_100() -> None:
 
 
 def test_history_load_skips_unreachable_test_ids() -> None:
-    # An empty or slash-containing id loaded and listed in history but
-    # could never be fetched through /status/{test_id} (always 404).
+    # An empty, whitespace-only, or slash-containing id loaded and
+    # listed in history but could never be fetched through
+    # /status/{test_id} (always 404): a browser strips the trailing
+    # spaces from the poll URL, so it asks for /status/ instead.
     import app.main as main_module
 
     main_module.HISTORY_FILE.write_text(
         '[{"test_id": "a/b", "status": "completed", "progress": 100},'
         ' {"test_id": "", "status": "completed", "progress": 100},'
+        ' {"test_id": "   ", "status": "completed", "progress": 100},'
         ' {"test_id": "ok-1", "status": "completed", "progress": 100}]',
         encoding="utf-8",
     )

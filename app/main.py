@@ -222,13 +222,15 @@ def _load_history() -> None:
                 continue
             test_id = item.get("test_id")
             status = item.get("status")
-            # An empty or slash-containing id loads but can never be
-            # reached through /status/{test_id}; skip it like other
+            # An empty, whitespace-only, or slash-containing id loads
+            # but can never be reached through /status/{test_id} (a
+            # browser strips the trailing spaces from the poll URL, so
+            # it asks for /status/ and 404s); skip it like other
             # unusable hand-edited records instead of listing a
             # history entry that always 404s.
             if (
                 not isinstance(test_id, str)
-                or not test_id
+                or not test_id.strip()
                 or "/" in test_id
                 or status not in {
                     "pending",
