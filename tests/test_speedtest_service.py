@@ -196,6 +196,30 @@ def test_non_string_server_fields_are_coerced_not_crashed():
     assert result["download_mbps"] == 50.0
 
 
+def test_container_and_non_finite_server_fields_fall_back():
+    # A malformed server list can also carry containers, bytes, or
+    # non-finite floats: str()ing them displayed "['Test ISP']" as
+    # the server name (and "{'name': 'Kabul'}", "b'Kabul'", or "nan"
+    # in the location) instead of falling back to the real name or
+    # Unknown, like a bool field already did.
+    result = _install_fake_speedtest(
+        best_server={"sponsor": ["Test ISP"], "name": "Kabul", "country": "AF"},
+        ping=12.0,
+    )
+
+    assert result["server_name"] == "Kabul"
+    assert result["server_location"] == "AF"
+
+    result = _install_fake_speedtest(
+        best_server={"sponsor": b"Test ISP", "name": float("nan"), "country": float("inf")},
+        ping=12.0,
+    )
+
+    assert result["server_name"] == "Unknown"
+    assert result["server_location"] == "Unknown"
+    assert result["download_mbps"] == 50.0
+
+
 def test_speedtest_library_failure_is_wrapped_as_runtime_error():
     # A failure inside the speedtest library is wrapped as
     # RuntimeError("Speed test failed: ...") so the API can report it

@@ -32,10 +32,19 @@ def _server_text(value: Any) -> str:
     # name or country used to crash str.join with TypeError below and
     # fail a test whose measurements had all succeeded. A bool is not
     # a name either: str(True) displayed a server literally called
-    # "True" instead of falling back to the name/Unknown.
-    if not value or isinstance(value, bool):
+    # "True" instead of falling back to the name/Unknown. Containers,
+    # bytes, and non-finite floats carry no name either: str()ing them
+    # displayed "['Test ISP']", "{'name': 'Kabul'}", "b'Kabul'", or
+    # "nan" as the server instead of falling back the same way.
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool):
         return ""
-    return str(value).strip()
+    if isinstance(value, int) or (
+        isinstance(value, float) and value == value and value not in (float("inf"), float("-inf"))
+    ):
+        return str(value) if value else ""
+    return ""
 
 
 def run_speed_test(progress_callback: Callable[[int], None] | None = None) -> dict[str, Any]:

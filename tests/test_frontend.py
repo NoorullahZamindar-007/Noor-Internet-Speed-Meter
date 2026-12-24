@@ -373,3 +373,113 @@ def test_stale_deadline_poll_does_not_finish_a_newer_test(tmp_path):
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+HISTORY_RACE_HARNESS = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[2], "utf8");
+const flush = async () => { await new Promise((r) => setImmediate(r)); };
+
+const items = [];
+function makeElement() {
+  return {
+    disabled: false, hidden: false, textContent: "", style: {},
+    width: 640, height: 180, clientWidth: 640, _click: null,
+    setAttribute() {},
+    addEventListener(event, fn) { if (event === "click") this._click = fn; },
+    replaceChildren() { items.length = 0; },
+    appendChild(child) { items.push(child.textContent); },
+    getContext() { return null; },
+  };
+}
+
+const elements = {};
+const historyResolvers = [];
+let statusResolve = null;
+const fetchStub = (url) => {
+  if (url === "/api/speedtest/history") {
+    return new Promise((resolve) => { historyResolvers.push(resolve); });
+  }
+  if (url === "/api/speedtest/start") {
+    return Promise.resolve({
+      ok: true, headers: { get: () => null },
+      json: async () => ({ test_id: "test-A" }),
+    });
+  }
+  return new Promise((resolve) => { statusResolve = resolve; });
+};
+vm.runInNewContext(code, {
+  document: {
+    getElementById: (id) => (elements[id] ??= makeElement()),
+    createElement: () => makeElement(),
+  },
+  window: { addEventListener() {}, devicePixelRatio: 1 },
+  fetch: fetchStub,
+  setInterval: () => 1,
+  clearInterval: () => {},
+  setTimeout, clearTimeout, console,
+});
+
+const record = {
+  status: "completed", finished_at: "2026-12-24T00:00:00+00:00",
+  result: { download_mbps: 50, upload_mbps: 10, ping_ms: 12,
+            server_name: "ISP", server_location: "Kabul" },
+};
+const historyResponse = (tests) => ({ ok: true, json: async () => tests });
+
+(async () => {
+  await flush();
+  if (historyResolvers.length !== 1) {
+    throw new Error("page-load history fetch not started");
+  }
+  // Complete a test while the page-load history fetch is still in
+  // flight: finish() starts a second, newer history load.
+  const start = elements.startButton._click();
+  await flush(); await flush();
+  statusResolve({
+    ok: true, status: 200,
+    json: async () => ({ status: "completed", progress: 100, result: record.result }),
+  });
+  await flush(); await flush();
+  await start.catch(() => {});
+  if (historyResolvers.length !== 2) {
+    throw new Error("completion history fetch not started");
+  }
+  // The newer load resolves first and shows the finished run.
+  historyResolvers[1](historyResponse([record]));
+  await flush(); await flush();
+  if (items.length !== 1) {
+    throw new Error("finished run not listed: " + items.length);
+  }
+  // The stale page-load response (from before the run) resolves
+  // last: it must not overwrite the fresh list.
+  historyResolvers[0](historyResponse([]));
+  await flush(); await flush();
+  if (items.length !== 1) {
+    throw new Error("stale history load overwrote the fresh list");
+  }
+  if (!elements.historyEmpty.hidden) {
+    throw new Error("stale history load showed the empty note");
+  }
+})().catch((err) => { console.error(err.message); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_stale_history_load_does_not_overwrite_a_newer_one(tmp_path):
+    # History loads overlap when the page-load fetch is still in
+    # flight while a test completes and finish() loads again: the
+    # slower, older response resolving last rendered its stale list
+    # over the fresh one, so the run that just finished vanished
+    # from the past-tests list until the next page reload.
+    harness = tmp_path / "history_race_harness.js"
+    harness.write_text(HISTORY_RACE_HARNESS, encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(harness), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr

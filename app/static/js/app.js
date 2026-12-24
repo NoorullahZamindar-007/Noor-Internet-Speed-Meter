@@ -223,11 +223,20 @@ function renderHistory(tests) {
   }
 }
 
+// Only the newest history load may render: loads overlap when the
+// page-load fetch is still in flight while a test completes and
+// finish() loads again, and the slower (older) response resolving
+// last used to overwrite the fresh list with its stale one — the
+// run that just finished vanished from the past-tests list until
+// the next reload.
+let historyLoadToken = 0;
+
 async function loadHistory() {
   // Past results live behind /api/speedtest/history, but the page
   // never showed them: a completed test vanished from the page as
   // soon as a new one started. A failed load leaves the previous
   // list (or the empty note) in place instead of wiping it.
+  const token = ++historyLoadToken;
   let response;
   try {
     response = await fetch("/api/speedtest/history");
@@ -241,7 +250,7 @@ async function loadHistory() {
   } catch (_) {
     return;
   }
-  if (!Array.isArray(tests)) return;
+  if (!Array.isArray(tests) || token !== historyLoadToken) return;
   renderHistory(tests);
 }
 
