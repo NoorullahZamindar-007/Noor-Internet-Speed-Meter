@@ -204,6 +204,9 @@ vm.runInNewContext(code, {
           { status: "completed", finished_at: "2026-12-21T00:00:00+00:00",
             result: { download_mbps: -5, upload_mbps: true, ping_ms: Infinity,
                       server_name: "ISP", server_location: "Kabul" } },
+          { status: "completed", finished_at: "2026-12-21T12:00:00+00:00",
+            result: { download_mbps: [], upload_mbps: [5], ping_ms: " ",
+                      server_name: "ISP", server_location: "Kabul" } },
           { status: "completed", finished_at: "2026-12-20T00:00:00+00:00",
             result: { download_mbps: 50, upload_mbps: 10, ping_ms: 12,
                       server_name: "ISP", server_location: "Kabul" } },
@@ -219,12 +222,17 @@ vm.runInNewContext(code, {
 
 (async () => {
   await flush(); await flush();
-  if (items.length !== 2) throw new Error("expected 2 history items, got " + items.length);
+  if (items.length !== 3) throw new Error("expected 3 history items, got " + items.length);
   if (!items[0].startsWith("-- Mbps down · -- Mbps up · -- ms ping")) {
     throw new Error("bad metrics not blanked: " + items[0]);
   }
-  if (!items[1].startsWith("50.00 Mbps down · 10.00 Mbps up · 12.00 ms ping")) {
-    throw new Error("good metrics changed: " + items[1]);
+  // Containers and a whitespace string are not measurements either:
+  // Number([]) and Number(" ") fabricated 0.00, Number([5]) 5.00.
+  if (!items[1].startsWith("-- Mbps down · -- Mbps up · -- ms ping")) {
+    throw new Error("container metrics not blanked: " + items[1]);
+  }
+  if (!items[2].startsWith("50.00 Mbps down · 10.00 Mbps up · 12.00 ms ping")) {
+    throw new Error("good metrics changed: " + items[2]);
   }
   for (const rect of rects) {
     if (!Number.isFinite(rect.h) || rect.h < 0 || !Number.isFinite(rect.y)) {

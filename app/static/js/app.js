@@ -48,8 +48,10 @@ function setProgress(progress) {
   // can report progress; clamp to guard against out-of-range values, and
   // fall back to 0 for a missing/non-numeric value — without this,
   // Math.round(undefined) is NaN and the bar's width becomes "NaN%".
-  const value = Number(progress);
-  const clamped = Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : 0;
+  // metricValue, not bare Number(): Number(true) fabricated 1% and
+  // Number([50]) 50% from values that are not percentages at all.
+  const value = metricValue(progress);
+  const clamped = value === null ? 0 : Math.min(100, Math.round(value));
   progressBar.style.width = `${clamped}%`;
   progressWrap.setAttribute("aria-valuenow", String(clamped));
 }
@@ -60,9 +62,16 @@ function setProgress(progress) {
 // schema rejects server-side). A missing or non-numeric value (e.g.
 // a malformed status payload) is unusable too — it used to throw on
 // .toFixed in fmtMetric, aborting the poll with a generic error even
-// though the test had completed.
+// though the test had completed. Only a number or a non-blank numeric
+// string counts: bare Number() also fabricated measurements from
+// containers and whitespace (Number([]) and Number(" ") are 0,
+// Number([5]) is 5), so those rendered as a real 0.00/5.00 Mbps.
 function metricValue(value) {
-  if (value === null || value === undefined || value === "" || typeof value === "boolean") return null;
+  if (typeof value === "string") {
+    if (!value.trim()) return null;
+  } else if (typeof value !== "number") {
+    return null;
+  }
   const num = Number(value);
   return Number.isFinite(num) && num >= 0 ? num : null;
 }
