@@ -227,11 +227,17 @@ def _load_history() -> None:
             # browser strips the trailing spaces from the poll URL, so
             # it asks for /status/ and 404s); skip it like other
             # unusable hand-edited records instead of listing a
-            # history entry that always 404s.
+            # history entry that always 404s. A padded id (" pad ")
+            # is the same trap — the trailing space is stripped, so
+            # the lookup asks for a different id — and so are "?",
+            # "#", and "\\", which a URL parser reads as the query,
+            # fragment, and path separator, truncating the id before
+            # it ever reaches the server.
             if (
                 not isinstance(test_id, str)
                 or not test_id.strip()
-                or "/" in test_id
+                or test_id != test_id.strip()
+                or any(char in test_id for char in "/?#\\")
                 or status not in {
                     "pending",
                     "running",

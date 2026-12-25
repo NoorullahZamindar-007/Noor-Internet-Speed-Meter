@@ -1069,12 +1069,20 @@ def test_history_load_skips_unreachable_test_ids() -> None:
     # listed in history but could never be fetched through
     # /status/{test_id} (always 404): a browser strips the trailing
     # spaces from the poll URL, so it asks for /status/ instead.
+    # The same goes for a padded id (the trailing space is stripped,
+    # so the lookup asks for a different id) and for "?", "#", and
+    # "\\", which a URL parser treats as the query, fragment, and
+    # path separator rather than part of the id.
     import app.main as main_module
 
     main_module.HISTORY_FILE.write_text(
         '[{"test_id": "a/b", "status": "completed", "progress": 100},'
         ' {"test_id": "", "status": "completed", "progress": 100},'
         ' {"test_id": "   ", "status": "completed", "progress": 100},'
+        ' {"test_id": " pad ", "status": "completed", "progress": 100},'
+        ' {"test_id": "a?b", "status": "completed", "progress": 100},'
+        ' {"test_id": "a#b", "status": "completed", "progress": 100},'
+        ' {"test_id": "a\\\\b", "status": "completed", "progress": 100},'
         ' {"test_id": "ok-1", "status": "completed", "progress": 100}]',
         encoding="utf-8",
     )
