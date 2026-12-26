@@ -42,6 +42,24 @@ const MAX_CONSECUTIVE_POLL_ERRORS = 5;
 // Wi-Fi blip must not kill a healthy 2-minute test.
 let consecutiveFetchFailures = 0;
 const MAX_CONSECUTIVE_FETCH_FAILURES = 30;
+// Every API endpoint returns immediately (the test itself runs
+// server-side), but a fetch with no timeout can hang forever on a
+// half-open connection: a hung status poll kept pollInFlight true
+// for good, so every interval tick returned early and even the
+// 10-minute deadline branch never fired, and a hung start request
+// left Start disabled with Cancel never enabled — only a reload
+// recovered. Give each fetch a generous budget instead; an aborted
+// poll then counts as one fetch failure the next tick retries,
+// like any other network failure. Guarded for browsers without
+// AbortSignal.timeout, which keep the old unbounded fetch.
+const FETCH_TIMEOUT_MS = 15000;
+
+function fetchWithTimeout(url, options = {}) {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    return fetch(url, { ...options, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+  }
+  return fetch(url, options);
+}
 
 function setProgress(progress) {
   // Keep the visual bar and the ARIA value in sync so assistive technology
@@ -248,7 +266,7 @@ async function loadHistory() {
   const token = ++historyLoadToken;
   let response;
   try {
-    response = await fetch("/api/speedtest/history");
+    response = await fetchWithTimeout("/api/speedtest/history");
   } catch (_) {
     return;
   }
@@ -289,7 +307,7 @@ async function pollStatus(testId) {
   }
   let response;
   try {
-    response = await fetch(`/api/speedtest/status/${testId}`);
+    response = await fetchWithTimeout(`/api/speedtest/status/${testId}`);
   } catch (_) {
     // A stale poll (see below) must not count toward the new test's
     // failure limit or throw into its interval handler.
@@ -406,7 +424,7 @@ cancelButton.addEventListener("click", async () => {
   if (!currentTestId) return;
   const testId = currentTestId;
   try {
-    const response = await fetch(`/api/speedtest/cancel/${testId}`, { method: "POST" });
+    const response = await fetchWithTimeout(`/api/speedtest/cancel/${testId}`, { method: "POST" });
     if (!response.ok) {
       // Already finished, failed, or gone: the poll resolves the real
       // state on its next tick, so there is nothing to show here.
@@ -432,7 +450,7 @@ startButton.addEventListener("click", async () => {
   startElapsedTimer();
 
   try {
-    const response = await fetch("/api/speedtest/start", { method: "POST" });
+    const response = await fetchWithTimeout("/api/speedtest/start", { method: "POST" });
     if (!response.ok) {
       // Surface the server's reason (e.g. the 429 "too many active tests"
       // message) instead of a generic failure notice.
@@ -513,7 +531,13 @@ startButton.addEventListener("click", async () => {
     }, 1000);
     await pollStatus(data.test_id);
   } catch (error) {
-    errorBox.textContent = error.message;
+    // A start request that hits the fetch timeout rejects with a
+    // raw TimeoutError ("signal timed out"): say what it means for
+    // the user instead of showing the browser's wording.
+    errorBox.textContent =
+      error && error.name === "TimeoutError"
+        ? "Could not reach the server. Check your connection and try again."
+        : error.message;
     errorBox.hidden = false;
     statusText.textContent = "Unable to start speed test.";
     // The elapsed timer started before the POST; without this the stale
