@@ -491,3 +491,181 @@ def test_stale_history_load_does_not_overwrite_a_newer_one(tmp_path):
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+TIMEOUT_HARNESS = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[2], "utf8");
+const flush = async () => { await new Promise((r) => setImmediate(r)); };
+
+function makeElement() {
+  return {
+    disabled: false, hidden: false, textContent: "", style: {},
+    width: 640, height: 180, clientWidth: 640, _click: null,
+    setAttribute() {},
+    addEventListener(event, fn) { if (event === "click") this._click = fn; },
+    replaceChildren() {}, appendChild() {},
+    getContext() { return null; },
+  };
+}
+
+// A controllable stand-in for AbortSignal.timeout: each call records
+// its budget and returns a signal the scenario can fire by hand, so
+// the test does not wait out the real timeout.
+function loadApp(hangUrl) {
+  const elements = {};
+  const intervals = [];
+  const timeouts = [];
+  const signals = [];
+  const pending = {};
+  const fetchStub = (url, options) => {
+    if (url === hangUrl || url.startsWith("/api/speedtest/status/")) {
+      return new Promise((resolve, reject) => {
+        (pending[url] ??= []).push(resolve);
+        if (options && options.signal) {
+          options.signal.addEventListener("abort", () => {
+            const err = new Error("signal timed out");
+            err.name = "TimeoutError";
+            reject(err);
+          });
+        }
+      });
+    }
+    if (url === "/api/speedtest/history") {
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }
+    if (url === "/api/speedtest/start") {
+      return Promise.resolve({
+        ok: true, headers: { get: () => null },
+        json: async () => ({ test_id: "test-A" }),
+      });
+    }
+    return Promise.reject(new Error("unexpected fetch " + url));
+  };
+  vm.runInNewContext(code, {
+    document: {
+      getElementById: (id) => (elements[id] ??= makeElement()),
+      createElement: () => makeElement(),
+    },
+    window: { addEventListener() {}, devicePixelRatio: 1 },
+    fetch: fetchStub,
+    AbortSignal: {
+      timeout(ms) {
+        timeouts.push(ms);
+        const listeners = [];
+        const signal = {
+          aborted: false,
+          addEventListener(event, fn) { if (event === "abort") listeners.push(fn); },
+        };
+        signals.push(() => {
+          signal.aborted = true;
+          listeners.forEach((fn) => fn());
+        });
+        return signal;
+      },
+    },
+    setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+    clearInterval: () => {},
+    setTimeout, clearTimeout, console,
+  });
+  return { elements, intervals, timeouts, signals, pending };
+}
+
+const completed = {
+  ok: true, status: 200,
+  json: async () => ({
+    status: "completed", progress: 100,
+    result: { download_mbps: 50, upload_mbps: 10, ping_ms: 12,
+              server_name: "ISP", server_location: "Kabul" },
+  }),
+};
+
+// A status poll that hangs (half-open connection) must time out and
+// free the poll loop: without a timeout pollInFlight stayed true
+// forever, every interval tick returned early, and even the
+// 10-minute deadline branch never fired.
+async function hungPoll() {
+  const { elements, intervals, timeouts, signals, pending } =
+    loadApp(null);
+  await flush();
+  const start = elements.startButton._click();
+  await flush(); await flush();
+  if (!pending["/api/speedtest/status/test-A"]) {
+    throw new Error("1: first poll not started");
+  }
+  // History, start, and the poll each carry a timeout budget.
+  if (signals.length < 3) {
+    throw new Error("1: fetches carry no timeout signal");
+  }
+  for (const ms of timeouts) {
+    if (!(ms > 0 && ms <= 30000)) {
+      throw new Error("1: unreasonable fetch timeout " + ms);
+    }
+  }
+  signals[signals.length - 1]();
+  await flush(); await flush();
+  await start.catch(() => {});
+  // The next interval tick (the second interval; the first is the
+  // elapsed timer) must be able to poll again.
+  intervals[1]();
+  await flush();
+  if (!pending["/api/speedtest/status/test-A"][1]) {
+    throw new Error("1: poll loop still wedged after the timeout");
+  }
+  pending["/api/speedtest/status/test-A"][1](completed);
+  await flush(); await flush();
+  if (elements.statusText.textContent !== "Speed test completed.") {
+    throw new Error("1: test did not complete: " + elements.statusText.textContent);
+  }
+  if (elements.startButton.disabled) throw new Error("1: start not re-enabled");
+}
+
+// A start request that hangs must time out too: Start stayed
+// disabled and Cancel never enabled, so only a reload recovered.
+// The raw TimeoutError message must not reach the user either.
+async function hungStart() {
+  const { elements, signals } = loadApp("/api/speedtest/start");
+  await flush();
+  const start = elements.startButton._click();
+  await flush(); await flush();
+  if (signals.length < 2) {
+    throw new Error("2: start fetch carries no timeout signal");
+  }
+  signals[signals.length - 1]();
+  await flush(); await flush();
+  await start.catch(() => {});
+  if (elements.startButton.disabled) {
+    throw new Error("2: start still disabled after the timeout");
+  }
+  if (!elements.errorBox.textContent.includes("Could not reach the server")) {
+    throw new Error("2: unfriendly timeout error: " + elements.errorBox.textContent);
+  }
+}
+
+(async () => { await hungPoll(); await hungStart(); })()
+  .catch((err) => { console.error(err.message); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_hung_poll_and_start_fetches_time_out_instead_of_wedging_the_page(tmp_path):
+    # No fetch carried a timeout, so a request that hung on a
+    # half-open connection never settled: a hung status poll kept
+    # pollInFlight true forever (every interval tick, including the
+    # 10-minute deadline branch, returned early), and a hung start
+    # request left Start disabled with Cancel never enabled. Every
+    # API endpoint returns immediately — the test itself runs
+    # server-side — so each fetch now carries a timeout budget, and
+    # an aborted poll counts as one fetch failure the next tick
+    # retries, like any other network failure.
+    harness = tmp_path / "timeout_harness.js"
+    harness.write_text(TIMEOUT_HARNESS, encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(harness), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
