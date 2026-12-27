@@ -99,6 +99,17 @@ function fmtMetric(value) {
   return num === null ? "--" : num.toFixed(2);
 }
 
+// One usable display string, or the fallback: the metrics above
+// already reject containers and bools, but the text fields did not —
+// a malformed payload's server_name {} rendered "[object Object]",
+// [] rendered blank, ["ISP"] rendered as a real name, true rendered
+// "true", and a whitespace-only error showed an empty error box
+// (truthy, so `|| fallback` never fired). Only a non-blank string
+// counts, trimmed like the API schema trims it server-side.
+function displayText(value, fallback) {
+  return typeof value === "string" && value.trim() ? value.trim() : fallback;
+}
+
 function resetResults() {
   downloadResult.textContent = "--";
   uploadResult.textContent = "--";
@@ -147,8 +158,11 @@ function finish(completed = false) {
 // unparseable value (an older record, a hand-edited history file)
 // yields no time instead of "Invalid Date".
 function formatHistoryTime(value) {
-  if (!value) return "";
-  const date = new Date(value);
+  // Only an ISO string is a timestamp: new Date(true) is 1970 and
+  // new Date([2026]) is 1 Jan 2026, so a malformed payload's
+  // non-string finished_at fabricated a run time instead of none.
+  if (typeof value !== "string" || !value.trim()) return "";
+  const date = new Date(value.trim());
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
 }
 
@@ -237,8 +251,8 @@ function renderHistory(tests) {
     // Build the line with textContent, not innerHTML: the server name
     // comes from speedtest server data, so it must never be parsed as
     // markup.
-    const serverName = result.server_name || "Unknown";
-    const serverLocation = result.server_location || "Unknown";
+    const serverName = displayText(result.server_name, "Unknown");
+    const serverLocation = displayText(result.server_location, "Unknown");
     const when = formatHistoryTime(test.finished_at || test.started_at);
     item.textContent =
       `${fmtMetric(result.download_mbps)} Mbps down · ` +
@@ -392,8 +406,8 @@ async function pollStatus(testId) {
       // The metrics above already guard missing values, but the server
       // fields did not: a completed payload without them rendered as
       // "undefined (undefined)". Fall back to "Unknown" like the API does.
-      const serverName = data.result.server_name || "Unknown";
-      const serverLocation = data.result.server_location || "Unknown";
+      const serverName = displayText(data.result.server_name, "Unknown");
+      const serverLocation = displayText(data.result.server_location, "Unknown");
       serverResult.textContent = `${serverName} (${serverLocation})`;
       statusText.textContent = "Speed test completed.";
       finish(true);
@@ -401,7 +415,7 @@ async function pollStatus(testId) {
   }
 
   if (data.status === "failed") {
-    errorBox.textContent = data.error || "Speed test failed.";
+    errorBox.textContent = displayText(data.error, "Speed test failed.");
     errorBox.hidden = false;
     statusText.textContent = "Speed test failed.";
     finish();
