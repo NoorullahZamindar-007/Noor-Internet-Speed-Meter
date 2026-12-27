@@ -27,6 +27,13 @@ BASE_DIR = Path(__file__).resolve().parent
 # the misleading "server may have restarted" message. Gitignored: it is
 # local runtime state, not source.
 HISTORY_FILE = BASE_DIR / "speedtest_history.json"
+# At most MAX_STORED_TESTS small records are ever kept, so a history
+# file beyond a few MiB is not one this app wrote (a hand-edit gone
+# wrong, another file copied over it). Loading read it unbounded, so
+# an oversized file was pulled whole into memory at startup before
+# the record cap could apply. Oversized falls back to an empty
+# history like a corrupt file; the next save rewrites it.
+MAX_HISTORY_FILE_BYTES = 5 * 1024 * 1024
 
 executor = ThreadPoolExecutor(max_workers=2)
 
@@ -187,7 +194,16 @@ def _load_history() -> None:
     wrong-shaped file falls back to an empty history.
     """
     try:
-        raw = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        # Read one byte past the cap so an oversized file is detected
+        # without reading it whole (a stat-then-read check would race
+        # a file still being written or replaced).
+        with HISTORY_FILE.open("rb") as history_stream:
+            payload = history_stream.read(MAX_HISTORY_FILE_BYTES + 1)
+        raw = (
+            None
+            if len(payload) > MAX_HISTORY_FILE_BYTES
+            else json.loads(payload.decode("utf-8"))
+        )
     except (OSError, ValueError, RecursionError):
         # RecursionError too: a hand-edited file nested thousands of
         # levels deep ("[[[[...]]]]") blows the JSON decoder's stack
