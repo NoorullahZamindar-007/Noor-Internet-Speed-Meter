@@ -1311,3 +1311,35 @@ def test_load_history_deeply_nested_file_loads_empty() -> None:
 
     assert main_module.speed_tests == {}
     assert client.get("/api/speedtest/history").json() == []
+
+
+def test_load_history_oversized_file_loads_empty(monkeypatch) -> None:
+    # At most 100 small records are ever kept, but loading read the
+    # history file unbounded: an oversized file (a hand-edit gone
+    # wrong, another file copied over it) was pulled whole into
+    # memory at startup before the record cap could apply. Oversized
+    # now falls back to an empty history like a corrupt file, stale
+    # in-memory records included.
+    import app.main as main_module
+
+    monkeypatch.setattr(main_module, "MAX_HISTORY_FILE_BYTES", 64)
+    main_module.speed_tests["stale"] = {
+        "test_id": "stale",
+        "status": "completed",
+        "progress": 100,
+        "result": None,
+        "error": None,
+        "started_at": None,
+        "finished_at": None,
+    }
+    # A valid record, padded past the cap with trailing whitespace
+    # json.loads would otherwise accept.
+    main_module.HISTORY_FILE.write_text(
+        '[{"test_id": "kept", "status": "completed", "progress": 100}]'
+        + " " * 64,
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    assert main_module.speed_tests == {}
+    assert client.get("/api/speedtest/history").json() == []

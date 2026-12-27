@@ -669,3 +669,114 @@ def test_hung_poll_and_start_fetches_time_out_instead_of_wedging_the_page(tmp_pa
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+BAD_TEXT_HARNESS = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[2], "utf8");
+const flush = async () => { await new Promise((r) => setImmediate(r)); };
+
+const items = [];
+function makeElement() {
+  return {
+    disabled: false, hidden: false, textContent: "", style: {},
+    width: 640, height: 180, clientWidth: 640, _click: null,
+    setAttribute() {},
+    addEventListener(event, fn) { if (event === "click") this._click = fn; },
+    replaceChildren() { items.length = 0; },
+    appendChild(child) { items.push(child.textContent); },
+    getContext() { return null; },
+  };
+}
+
+const elements = {};
+vm.runInNewContext(code, {
+  document: {
+    getElementById: (id) => (elements[id] ??= makeElement()),
+    createElement: () => makeElement(),
+  },
+  window: { addEventListener() {}, devicePixelRatio: 1 },
+  fetch: (url) => {
+    if (url === "/api/speedtest/history") {
+      return Promise.resolve({
+        ok: true,
+        json: async () => [
+          { status: "completed", finished_at: true,
+            result: { download_mbps: 50, upload_mbps: 10, ping_ms: 12,
+                      server_name: {}, server_location: [] } },
+          { status: "completed", finished_at: [2026],
+            result: { download_mbps: 50, upload_mbps: 10, ping_ms: 12,
+                      server_name: ["ISP"], server_location: "   " } },
+          { status: "completed", finished_at: "2026-12-21T00:00:00+00:00",
+            result: { download_mbps: 50, upload_mbps: 10, ping_ms: 12,
+                      server_name: " ISP ", server_location: "Kabul" } },
+        ],
+      });
+    }
+    if (url === "/api/speedtest/start") {
+      return Promise.resolve({
+        ok: true, headers: { get: () => null },
+        json: async () => ({ test_id: "test-A" }),
+      });
+    }
+    if (url === "/api/speedtest/status/test-A") {
+      return Promise.resolve({
+        ok: true, status: 200,
+        json: async () => ({ status: "failed", progress: 40, error: {} }),
+      });
+    }
+    return Promise.reject(new Error("unexpected fetch " + url));
+  },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  setTimeout, clearTimeout, console,
+});
+
+(async () => {
+  await flush(); await flush();
+  if (items.length !== 3) throw new Error("expected 3 history items, got " + items.length);
+  // {} / [] server fields and a bool timestamp: no "[object Object]",
+  // no blank server, no fabricated 1970 run time.
+  if (!items[0].endsWith("Unknown (Unknown)")) {
+    throw new Error("container server text not blanked: " + items[0]);
+  }
+  // ["ISP"] is not a name and "   " is not a location; [2026] is not
+  // a timestamp (new Date([2026]) fabricated 1 Jan 2026).
+  if (!items[1].endsWith("Unknown (Unknown)") || items[1].includes("ISP")) {
+    throw new Error("array server text not blanked: " + items[1]);
+  }
+  if (!items[2].includes("ISP (Kabul)")) {
+    throw new Error("good server text changed: " + items[2]);
+  }
+  // A non-string error showed "[object Object]" in the error box.
+  const start = elements.startButton._click();
+  await flush(); await flush(); await flush();
+  await start.catch(() => {});
+  if (elements.errorBox.textContent !== "Speed test failed.") {
+    throw new Error("container error not blanked: " + elements.errorBox.textContent);
+  }
+})().catch((err) => { console.error(err.message); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_non_string_server_error_and_timestamp_text_is_not_displayed(tmp_path):
+    # The metrics already rejected containers/bools, but the text
+    # fields did not: a malformed payload's server_name {} rendered
+    # "[object Object]", [] rendered blank, ["ISP"] rendered as a
+    # real name, a whitespace-only location passed the truthy `||`
+    # fallback, error {} showed "[object Object]", and a non-string
+    # finished_at fabricated a run time (new Date(true) is 1970,
+    # new Date([2026]) is 1 Jan 2026). Only non-blank strings count
+    # now, trimmed like the API schema trims them server-side.
+    harness = tmp_path / "bad_text_harness.js"
+    harness.write_text(BAD_TEXT_HARNESS, encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(harness), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
