@@ -49,8 +49,15 @@ def _server_text(value: Any) -> str:
 
 def run_speed_test(progress_callback: Callable[[int], None] | None = None) -> dict[str, Any]:
     def progress(value: int) -> None:
+        # Progress is a notification, not part of the measurement: a
+        # callback that raises (the API's recorder failing to persist
+        # an update, say) used to be caught by the wrapper below and
+        # discard a test whose download/upload had already succeeded.
         if progress_callback:
-            progress_callback(value)
+            try:
+                progress_callback(value)
+            except Exception:
+                pass
 
     try:
         st = speedtest.Speedtest()

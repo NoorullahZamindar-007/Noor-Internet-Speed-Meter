@@ -780,3 +780,104 @@ def test_non_string_server_error_and_timestamp_text_is_not_displayed(tmp_path):
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+BAD_START_HARNESS = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[2], "utf8");
+const flush = async () => { await new Promise((r) => setImmediate(r)); };
+
+function makeElement() {
+  return {
+    disabled: false, hidden: false, textContent: "", style: {},
+    width: 640, height: 180, clientWidth: 640, _click: null,
+    setAttribute() {},
+    addEventListener(event, fn) { if (event === "click") this._click = fn; },
+    replaceChildren() {}, appendChild() {},
+    getContext() { return null; },
+  };
+}
+
+const elements = {};
+const fetched = [];
+// First start: a non-OK response whose detail is whitespace-only.
+// Then 200s carrying ids that can never be polled as-is.
+const startResponses = [
+  { ok: false, status: 429, headers: { get: () => null },
+    json: async () => ({ detail: "   " }) },
+  ...["   ", " test-A ", "a/b", "a?b", "a#b", "a\\b"].map((id) => ({
+    ok: true, headers: { get: () => null },
+    json: async () => ({ test_id: id }),
+  })),
+];
+vm.runInNewContext(code, {
+  document: {
+    getElementById: (id) => (elements[id] ??= makeElement()),
+    createElement: () => makeElement(),
+  },
+  window: { addEventListener() {}, devicePixelRatio: 1 },
+  fetch: (url) => {
+    fetched.push(url);
+    if (url === "/api/speedtest/history") {
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }
+    if (url === "/api/speedtest/start") {
+      return Promise.resolve(startResponses.shift());
+    }
+    return Promise.reject(new Error("unexpected fetch " + url));
+  },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  setTimeout, clearTimeout, console,
+});
+
+(async () => {
+  await flush();
+  for (let attempt = 0; attempt < 7; attempt += 1) {
+    await elements.startButton._click();
+    await flush();
+    // Every bad start response fails here with the generic message
+    // and re-enables Start, instead of a blank error box (whitespace
+    // detail) or polling a truncated id that 404s as "server may
+    // have restarted".
+    if (elements.errorBox.textContent !== "Could not start speed test.") {
+      throw new Error(
+        "attempt " + attempt + ": bad start not rejected cleanly: " +
+        JSON.stringify(elements.errorBox.textContent));
+    }
+    if (elements.startButton.disabled) {
+      throw new Error("attempt " + attempt + ": start left disabled");
+    }
+    if (!elements.cancelButton.disabled) {
+      throw new Error("attempt " + attempt + ": cancel left enabled");
+    }
+  }
+  const polls = fetched.filter((url) => url.includes("/status/"));
+  if (polls.length !== 0) {
+    throw new Error("polled an unusable test id: " + polls.join(", "));
+  }
+})().catch((err) => { console.error(err.message); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_unusable_start_response_is_rejected_instead_of_polled(tmp_path):
+    # The start handler checked only that test_id was a non-empty
+    # string: a whitespace-only or padded id, or one containing
+    # "/", "?", "#", or "\\", was polled as-is, but the browser/URL
+    # parser strips or truncates it, so the poll 404d with the
+    # misleading "server may have restarted" message (the history
+    # loader already skips such ids server-side). A whitespace-only
+    # error detail likewise replaced the generic start message with
+    # a blank error box, being truthy.
+    harness = tmp_path / "bad_start_harness.js"
+    harness.write_text(BAD_START_HARNESS, encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(harness), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr

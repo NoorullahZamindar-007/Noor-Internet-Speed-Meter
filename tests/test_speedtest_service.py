@@ -287,3 +287,22 @@ def test_empty_library_error_message_falls_back_to_exception_type():
         _install_fake_speedtest(
             best_server={}, ping=10, raise_on="download", error_message=""
         )
+
+
+def test_failing_progress_callback_does_not_discard_the_measurement():
+    # Progress is a notification, not part of the measurement: a
+    # callback that raises (the API's recorder failing to persist an
+    # update) used to be wrapped as "Speed test failed" and throw
+    # away download/upload results that had already succeeded.
+    def exploding_callback(_progress):
+        raise RuntimeError("could not record progress")
+
+    result = _install_fake_speedtest(
+        best_server={"sponsor": "Test ISP", "name": "Kabul", "country": "AF"},
+        ping=12.0,
+        progress_callback=exploding_callback,
+    )
+
+    assert result["download_mbps"] == 50.0
+    assert result["upload_mbps"] == 10.0
+    assert result["ping_ms"] == 12.0
