@@ -471,9 +471,10 @@ startButton.addEventListener("click", async () => {
       let message = "Could not start speed test.";
       try {
         const errBody = await response.json();
-        if (errBody && typeof errBody.detail === "string" && errBody.detail) {
-          message = errBody.detail;
-        }
+        // displayText, not a truthiness check: a whitespace-only
+        // detail is truthy, so it replaced the generic message with
+        // a blank error box (the same trap the error field had).
+        message = displayText(errBody && errBody.detail, message);
       } catch (_) {
         // Non-JSON error body: keep the generic message.
       }
@@ -490,8 +491,20 @@ startButton.addEventListener("click", async () => {
     // A 200 with a malformed body (a proxy error page parsed as JSON,
     // or a payload without a test id) used to send the poll to
     // /api/speedtest/status/undefined, which 404s with the misleading
-    // "server may have restarted" message. Fail here instead.
-    if (!data || typeof data.test_id !== "string" || !data.test_id) {
+    // "server may have restarted" message. Fail here instead. A
+    // whitespace-only or padded id is the same trap (the browser
+    // strips the trailing spaces, so the poll asks for a different
+    // id), and so are "/", "?", "#", and "\\", which a URL parser
+    // reads as path/query/fragment separators, truncating the id
+    // before it reaches the server — the history loader already
+    // skips such ids server-side for exactly this reason.
+    if (
+      !data ||
+      typeof data.test_id !== "string" ||
+      !data.test_id.trim() ||
+      data.test_id !== data.test_id.trim() ||
+      /[/?#\\]/.test(data.test_id)
+    ) {
       throw new Error("Could not start speed test.");
     }
     statusText.textContent = "Speed test running...";
