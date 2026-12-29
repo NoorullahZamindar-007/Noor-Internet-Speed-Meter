@@ -61,6 +61,26 @@ function fetchWithTimeout(url, options = {}) {
   return fetch(url, options);
 }
 
+// Seconds until a Retry-After hint allows a retry, or null. The
+// header has two legal forms (RFC 9110 §10.2.3): delay-seconds
+// ("30") and an HTTP-date ("Tue, 29 Dec 2026 07:10:00 GMT") — a
+// proxy or another server in front of this app may send the date
+// form, which parseInt read as NaN, so the user got no hint at all
+// and retried blindly into the same 429. A date in the past (or an
+// unparseable value) is no hint.
+function retryAfterSeconds(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number.parseInt(trimmed, 10);
+    return seconds > 0 ? seconds : null;
+  }
+  const retryAt = Date.parse(trimmed);
+  if (Number.isNaN(retryAt)) return null;
+  const seconds = Math.ceil((retryAt - Date.now()) / 1000);
+  return seconds > 0 ? seconds : null;
+}
+
 function setProgress(progress) {
   // Keep the visual bar and the ARIA value in sync so assistive technology
   // can report progress; clamp to guard against out-of-range values, and
@@ -478,10 +498,11 @@ startButton.addEventListener("click", async () => {
       } catch (_) {
         // Non-JSON error body: keep the generic message.
       }
-      // The server may send a Retry-After hint (RFC 7231 §7.1.3): tell the
-      // user when it is worth trying again instead of retrying blindly.
-      const retrySeconds = Number.parseInt(response.headers.get("retry-after") ?? "", 10);
-      if (Number.isFinite(retrySeconds) && retrySeconds > 0) {
+      // The server may send a Retry-After hint (RFC 9110 §10.2.3, in
+      // either its delay-seconds or HTTP-date form): tell the user
+      // when it is worth trying again instead of retrying blindly.
+      const retrySeconds = retryAfterSeconds(response.headers.get("retry-after"));
+      if (retrySeconds !== null) {
         message += ` Please try again in about ${retrySeconds} seconds.`;
       }
       throw new Error(message);
@@ -497,13 +518,19 @@ startButton.addEventListener("click", async () => {
     // id), and so are "/", "?", "#", and "\\", which a URL parser
     // reads as path/query/fragment separators, truncating the id
     // before it reaches the server — the history loader already
-    // skips such ids server-side for exactly this reason.
+    // skips such ids server-side for exactly this reason. A
+    // dot-segment id ("." or "..") is normalised away by the URL
+    // parser entirely, and a "%" id is percent-decoded by the
+    // server before lookup ("a%2Fb" is looked up as "a/b"), so
+    // neither can ever match the stored id either.
     if (
       !data ||
       typeof data.test_id !== "string" ||
       !data.test_id.trim() ||
       data.test_id !== data.test_id.trim() ||
-      /[/?#\\]/.test(data.test_id)
+      data.test_id === "." ||
+      data.test_id === ".." ||
+      /[/?#\\%]/.test(data.test_id)
     ) {
       throw new Error("Could not start speed test.");
     }

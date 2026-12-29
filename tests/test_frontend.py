@@ -807,7 +807,7 @@ const fetched = [];
 const startResponses = [
   { ok: false, status: 429, headers: { get: () => null },
     json: async () => ({ detail: "   " }) },
-  ...["   ", " test-A ", "a/b", "a?b", "a#b", "a\\b"].map((id) => ({
+  ...["   ", " test-A ", "a/b", "a?b", "a#b", "a\\b", ".", "..", "a%2Fb", "%2e%2e"].map((id) => ({
     ok: true, headers: { get: () => null },
     json: async () => ({ test_id: id }),
   })),
@@ -835,7 +835,7 @@ vm.runInNewContext(code, {
 
 (async () => {
   await flush();
-  for (let attempt = 0; attempt < 7; attempt += 1) {
+  for (let attempt = 0; attempt < 11; attempt += 1) {
     await elements.startButton._click();
     await flush();
     // Every bad start response fails here with the generic message
@@ -869,11 +869,113 @@ def test_unusable_start_response_is_rejected_instead_of_polled(tmp_path):
     # "/", "?", "#", or "\\", was polled as-is, but the browser/URL
     # parser strips or truncates it, so the poll 404d with the
     # misleading "server may have restarted" message (the history
-    # loader already skips such ids server-side). A whitespace-only
+    # loader already skips such ids server-side). A dot-segment id
+    # ("." or "..") is normalised away by the URL parser entirely
+    # and a "%" id is percent-decoded by the server before lookup,
+    # so those could never match the stored id either. A whitespace-only
     # error detail likewise replaced the generic start message with
     # a blank error box, being truthy.
     harness = tmp_path / "bad_start_harness.js"
     harness.write_text(BAD_START_HARNESS, encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(harness), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+RETRY_AFTER_HARNESS = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[2], "utf8");
+const flush = async () => { await new Promise((r) => setImmediate(r)); };
+
+function makeElement() {
+  return {
+    disabled: false, hidden: false, textContent: "", style: {},
+    width: 640, height: 180, clientWidth: 640, _click: null,
+    setAttribute() {},
+    addEventListener(event, fn) { if (event === "click") this._click = fn; },
+    replaceChildren() {}, appendChild() {},
+    getContext() { return null; },
+  };
+}
+
+const elements = {};
+// Retry-After has two legal forms: delay-seconds and an HTTP-date.
+// A proxy in front of the app may send the date form, which the old
+// parseInt read as NaN, so no retry hint was shown at all.
+const retryValues = [
+  new Date(Date.now() + 90_000).toUTCString(),
+  "45",
+  new Date(Date.now() - 60_000).toUTCString(),
+  "soon",
+];
+vm.runInNewContext(code, {
+  document: {
+    getElementById: (id) => (elements[id] ??= makeElement()),
+    createElement: () => makeElement(),
+  },
+  window: { addEventListener() {}, devicePixelRatio: 1 },
+  fetch: (url) => {
+    if (url === "/api/speedtest/history") {
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }
+    if (url === "/api/speedtest/start") {
+      const retryAfter = retryValues.shift();
+      return Promise.resolve({
+        ok: false, status: 429,
+        headers: { get: () => retryAfter },
+        json: async () => ({ detail: "Too many active speed tests." }),
+      });
+    }
+    return Promise.reject(new Error("unexpected fetch " + url));
+  },
+  setInterval: () => 1,
+  clearInterval: () => {},
+  setTimeout, clearTimeout, console,
+});
+
+(async () => {
+  await flush();
+  const expectations = [
+    /Please try again in about (89|90) seconds\./,
+    /Please try again in about 45 seconds\./,
+    null, // a past date is no hint
+    null, // an unparseable value is no hint
+  ];
+  for (let attempt = 0; attempt < expectations.length; attempt += 1) {
+    await elements.startButton._click();
+    await flush();
+    const message = elements.errorBox.textContent;
+    const expected = expectations[attempt];
+    if (expected && !expected.test(message)) {
+      throw new Error("attempt " + attempt + ": no retry hint in " + JSON.stringify(message));
+    }
+    if (!expected && message.includes("try again in about")) {
+      throw new Error("attempt " + attempt + ": bogus retry hint in " + JSON.stringify(message));
+    }
+    if (elements.startButton.disabled) {
+      throw new Error("attempt " + attempt + ": start left disabled");
+    }
+  }
+})().catch((err) => { console.error(err.message); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_retry_after_http_date_form_shows_a_retry_hint(tmp_path):
+    # The start handler read Retry-After with parseInt, which only
+    # understands the delay-seconds form: an HTTP-date Retry-After
+    # (the header's other legal form, which a proxy in front of the
+    # app may send) parsed as NaN, so the user got no hint and
+    # retried blindly into the same 429. A past or unparseable value
+    # must still show no hint.
+    harness = tmp_path / "retry_after_harness.js"
+    harness.write_text(RETRY_AFTER_HARNESS, encoding="utf-8")
     result = subprocess.run(
         ["node", str(harness), str(APP_JS)],
         capture_output=True,

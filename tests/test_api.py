@@ -1072,7 +1072,10 @@ def test_history_load_skips_unreachable_test_ids() -> None:
     # The same goes for a padded id (the trailing space is stripped,
     # so the lookup asks for a different id) and for "?", "#", and
     # "\\", which a URL parser treats as the query, fragment, and
-    # path separator rather than part of the id.
+    # path separator rather than part of the id. A dot-segment id
+    # ("." or "..") is normalised away by the URL parser entirely,
+    # and a "%" id is percent-decoded by the server before lookup
+    # ("a%2Fb" is looked up as "a/b"), so neither can match either.
     import app.main as main_module
 
     main_module.HISTORY_FILE.write_text(
@@ -1083,6 +1086,10 @@ def test_history_load_skips_unreachable_test_ids() -> None:
         ' {"test_id": "a?b", "status": "completed", "progress": 100},'
         ' {"test_id": "a#b", "status": "completed", "progress": 100},'
         ' {"test_id": "a\\\\b", "status": "completed", "progress": 100},'
+        ' {"test_id": ".", "status": "completed", "progress": 100},'
+        ' {"test_id": "..", "status": "completed", "progress": 100},'
+        ' {"test_id": "a%2Fb", "status": "completed", "progress": 100},'
+        ' {"test_id": "%2e%2e", "status": "completed", "progress": 100},'
         ' {"test_id": "ok-1", "status": "completed", "progress": 100}]',
         encoding="utf-8",
     )

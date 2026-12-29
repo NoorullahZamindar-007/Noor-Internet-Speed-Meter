@@ -248,12 +248,19 @@ def _load_history() -> None:
             # the lookup asks for a different id — and so are "?",
             # "#", and "\\", which a URL parser reads as the query,
             # fragment, and path separator, truncating the id before
-            # it ever reaches the server.
+            # it ever reaches the server. A dot-segment id ("." or
+            # "..") is normalised away by the URL parser entirely
+            # (the poll asks for /status/ or /api/speedtest/), and a
+            # "%" id is percent-decoded by the server before lookup
+            # ("a%2Fb" is looked up as "a/b", "%2e%2e" is even
+            # normalised as ".."), so neither can ever match the
+            # stored id either.
             if (
                 not isinstance(test_id, str)
                 or not test_id.strip()
                 or test_id != test_id.strip()
-                or any(char in test_id for char in "/?#\\")
+                or test_id in {".", ".."}
+                or any(char in test_id for char in "/?#\\%")
                 or status not in {
                     "pending",
                     "running",
