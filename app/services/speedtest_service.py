@@ -35,7 +35,12 @@ def _server_text(value: Any) -> str:
     # "True" instead of falling back to the name/Unknown. Containers,
     # bytes, and non-finite floats carry no name either: str()ing them
     # displayed "['Test ISP']", "{'name': 'Kabul'}", "b'Kabul'", or
-    # "nan" as the server instead of falling back the same way.
+    # "nan" as the server instead of falling back the same way. An
+    # absurdly large number is not a name either: str() of an int
+    # with more than 4300 digits raises ValueError (Python's
+    # int-to-string limit), which discarded a test whose
+    # measurements had all succeeded, and str(1e308) displayed
+    # "1e+308" as the server. Bound the magnitude before str().
     if isinstance(value, str):
         return value.strip()
     if isinstance(value, bool):
@@ -43,7 +48,7 @@ def _server_text(value: Any) -> str:
     if isinstance(value, int) or (
         isinstance(value, float) and value == value and value not in (float("inf"), float("-inf"))
     ):
-        return str(value) if value else ""
+        return str(value) if value and abs(value) < 10**18 else ""
     return ""
 
 

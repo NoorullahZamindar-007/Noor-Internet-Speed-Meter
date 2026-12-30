@@ -306,3 +306,21 @@ def test_failing_progress_callback_does_not_discard_the_measurement():
     assert result["download_mbps"] == 50.0
     assert result["upload_mbps"] == 10.0
     assert result["ping_ms"] == 12.0
+
+
+def test_absurdly_large_numeric_server_fields_fall_back():
+    # str() of an int with more than 4300 digits raises ValueError
+    # (Python's int-to-string limit): a sponsor reported as such an
+    # int discarded a test whose measurements had all succeeded,
+    # instead of falling back to the server's name like other
+    # unusable fields. A huge finite float is not a name either —
+    # str(1e308) displayed "1e+308" as the country.
+    result = _install_fake_speedtest(
+        best_server={"sponsor": 10**5000, "name": "Kabul", "country": 1e308},
+        ping=12.0,
+    )
+
+    assert result["server_name"] == "Kabul"
+    assert result["server_location"] == "Unknown"
+    assert result["download_mbps"] == 50.0
+    assert result["upload_mbps"] == 10.0
