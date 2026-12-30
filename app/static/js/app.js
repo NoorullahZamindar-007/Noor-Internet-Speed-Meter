@@ -382,8 +382,12 @@ async function pollStatus(testId) {
     noteTransientPollError();
     return false;
   }
-  consecutivePollErrors = 0;
-
+  // The error counter is reset only once the body below parses into
+  // a usable status: resetting it here, on any HTTP-OK response,
+  // meant a deterministic malformed-body/unusable-shape response
+  // reset the count to 0 and then incremented it to 1 on every tick,
+  // so it never reached MAX_CONSECUTIVE_POLL_ERRORS and the user
+  // stared at a frozen "running" bar until the 10-minute deadline.
   let data;
   try {
     data = await response.json();
@@ -407,6 +411,7 @@ async function pollStatus(testId) {
     noteTransientPollError();
     return false;
   }
+  consecutivePollErrors = 0;
   setProgress(data.progress);
   statusText.textContent = `Status: ${data.status}`;
 

@@ -983,3 +983,111 @@ def test_retry_after_http_date_form_shows_a_retry_hint(tmp_path):
         timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+MALFORMED_POLL_HARNESS = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const code = fs.readFileSync(process.argv[2], "utf8");
+const flush = async () => { await new Promise((r) => setImmediate(r)); };
+
+function makeElement() {
+  return {
+    disabled: false, hidden: false, textContent: "", style: {},
+    width: 640, height: 180, clientWidth: 640, _click: null,
+    setAttribute() {},
+    addEventListener(event, fn) { if (event === "click") this._click = fn; },
+    replaceChildren() {}, appendChild() {},
+    getContext() { return null; },
+  };
+}
+
+const elements = {};
+const intervals = [];
+// Every status poll returns HTTP 200 with an unusable body,
+// alternating a malformed-JSON body and a well-formed body with an
+// unknown status: both count as transient poll errors.
+let pollCount = 0;
+vm.runInNewContext(code, {
+  document: {
+    getElementById: (id) => (elements[id] ??= makeElement()),
+    createElement: () => makeElement(),
+  },
+  window: { addEventListener() {}, devicePixelRatio: 1 },
+  fetch: (url) => {
+    if (url === "/api/speedtest/history") {
+      return Promise.resolve({ ok: true, json: async () => [] });
+    }
+    if (url === "/api/speedtest/start") {
+      return Promise.resolve({
+        ok: true, headers: { get: () => null },
+        json: async () => ({ test_id: "test-A" }),
+      });
+    }
+    pollCount += 1;
+    if (pollCount % 2 === 1) {
+      return Promise.resolve({
+        ok: true, status: 200,
+        json: async () => { throw new Error("not json"); },
+      });
+    }
+    return Promise.resolve({
+      ok: true, status: 200,
+      json: async () => ({ status: "mystery", progress: 10 }),
+    });
+  },
+  setInterval: (fn) => { intervals.push(fn); return intervals.length; },
+  clearInterval: () => {},
+  setTimeout, clearTimeout, console,
+});
+
+(async () => {
+  await flush();
+  // The click runs the first poll itself; intervals[1] is the poll
+  // timer (intervals[0] is the elapsed timer).
+  const start = elements.startButton._click();
+  await flush(); await flush();
+  // Polls 2-4 (four bad bodies in a row): still running, one bad
+  // tick must not end a healthy test.
+  for (let tick = 0; tick < 3; tick += 1) {
+    intervals[1]();
+    await flush(); await flush();
+  }
+  if (pollCount !== 4) throw new Error("expected 4 polls, got " + pollCount);
+  if (!elements.startButton.disabled) {
+    throw new Error("gave up before the consecutive-error limit");
+  }
+  // The fifth consecutive unusable body must fail fast with a clear
+  // message instead of polling on to the 10-minute deadline.
+  intervals[1]();
+  await flush(); await flush();
+  await start.catch(() => {});
+  if (elements.startButton.disabled) {
+    throw new Error("still polling after 5 unusable status bodies");
+  }
+  if (!elements.errorBox.textContent.includes("keeps reporting an error")) {
+    throw new Error("no clear error shown: " + elements.errorBox.textContent);
+  }
+})().catch((err) => { console.error(err.message); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_repeated_malformed_status_bodies_fail_fast(tmp_path):
+    # The consecutive-poll-error counter was reset on any HTTP-OK
+    # response, before the body was parsed: a deterministic
+    # malformed-JSON or unknown-status body reset the count to 0
+    # and then incremented it to 1 on every 1 s tick, so it never
+    # reached the limit of 5 and the user stared at a frozen
+    # "running" bar for the full 10-minute poll deadline (the
+    # HTTP-error path, which never reset, failed fast as intended).
+    harness = tmp_path / "malformed_poll_harness.js"
+    harness.write_text(MALFORMED_POLL_HARNESS, encoding="utf-8")
+    result = subprocess.run(
+        ["node", str(harness), str(APP_JS)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
