@@ -42,7 +42,13 @@ def _server_text(value: Any) -> str:
     # measurements had all succeeded, and str(1e308) displayed
     # "1e+308" as the server. Bound the magnitude before str().
     if isinstance(value, str):
-        return value.strip()
+        # Bound the length too: a server-list entry carrying a
+        # megabyte-long "name" was stored verbatim in the history
+        # file (pushing it past the load-time size cap, so the next
+        # restart dropped the whole history) and rendered whole in
+        # the result card. No real sponsor/city/country is anywhere
+        # near 200 characters.
+        return value.strip()[:200].strip()
     if isinstance(value, bool):
         return ""
     if isinstance(value, int) or (
@@ -131,5 +137,8 @@ def run_speed_test(progress_callback: Callable[[int], None] | None = None) -> di
         # frontend's fallback message never fired and the user got a
         # dangling colon with no reason. Name the exception type
         # instead so the error always says something.
-        detail = str(exc).strip() or type(exc).__name__
+        # Bound it like the schema bounds the stored error: a library
+        # failure carrying a whole HTML error page was stored verbatim
+        # in the history file and served whole on every poll.
+        detail = str(exc).strip()[:500].strip() or type(exc).__name__
         raise RuntimeError(f"Speed test failed: {detail}") from exc

@@ -1350,3 +1350,44 @@ def test_load_history_oversized_file_loads_empty(monkeypatch) -> None:
 
     assert main_module.speed_tests == {}
     assert client.get("/api/speedtest/history").json() == []
+
+
+def test_load_history_accepts_utf8_bom() -> None:
+    # The history file is hand-editable, and Windows editors save
+    # UTF-8 with a byte-order mark: plain utf-8 decoding kept the BOM
+    # as a leading U+FEFF, json.loads rejected it, and the whole
+    # history silently fell back to empty after a hand-edit.
+    import app.main as main_module
+
+    main_module.HISTORY_FILE.write_bytes(
+        b"\xef\xbb\xbf"
+        b'[{"test_id": "bom-kept", "status": "completed", "progress": 100}]'
+    )
+    main_module._load_history()
+
+    assert list(main_module.speed_tests) == ["bom-kept"]
+    assert client.get("/api/speedtest/status/bom-kept").status_code == 200
+
+
+def test_schema_bounds_absurdly_long_server_and_error_text() -> None:
+    from app.schemas import SpeedTestResult, SpeedTestStatus
+
+    # A hand-edited history file can carry a megabyte-long server
+    # name or error text: it loaded fine and was served whole in
+    # every status/history response (and re-saved, pushing the
+    # history file past its load-time size cap so the next restart
+    # dropped the whole history). Bound both like the service does.
+    result = SpeedTestResult(
+        download_mbps=50.0,
+        upload_mbps=10.0,
+        ping_ms=20.0,
+        server_name="S" * 5000,
+        server_location="L" * 5000,
+    )
+    assert result.server_name == "S" * 200
+    assert result.server_location == "L" * 200
+
+    status = SpeedTestStatus(
+        test_id="x", status="failed", progress=0, error="E" * 5000
+    )
+    assert status.error == "E" * 500

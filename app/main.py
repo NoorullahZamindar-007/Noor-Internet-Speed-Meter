@@ -202,7 +202,14 @@ def _load_history() -> None:
         raw = (
             None
             if len(payload) > MAX_HISTORY_FILE_BYTES
-            else json.loads(payload.decode("utf-8"))
+            # utf-8-sig, not utf-8: the history file is hand-editable,
+            # and Windows editors (Notepad, PowerShell Out-File) save
+            # UTF-8 with a byte-order mark. Plain utf-8 keeps the BOM
+            # as a leading U+FEFF, json.loads rejects it, and the
+            # whole history silently fell back to empty after a
+            # hand-edit. utf-8-sig strips a BOM when present and
+            # decodes plain UTF-8 unchanged.
+            else json.loads(payload.decode("utf-8-sig"))
         )
     except (OSError, ValueError, RecursionError):
         # RecursionError too: a hand-edited file nested thousands of
