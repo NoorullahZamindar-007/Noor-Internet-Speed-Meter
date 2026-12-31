@@ -324,3 +324,17 @@ def test_absurdly_large_numeric_server_fields_fall_back():
     assert result["server_location"] == "Unknown"
     assert result["download_mbps"] == 50.0
     assert result["upload_mbps"] == 10.0
+
+
+def test_absurdly_long_server_text_is_bounded():
+    # A server-list entry carrying a megabyte-long "name" was stored
+    # verbatim in the history file (pushing it past the load-time
+    # size cap, so the next restart dropped the whole history) and
+    # rendered whole in the result card. Bound it at the source.
+    result = _install_fake_speedtest(
+        best_server={"sponsor": "S" * 5000, "name": "Kabul", "country": "C" * 5000},
+        ping=12.0,
+    )
+
+    assert result["server_name"] == "S" * 200
+    assert result["server_location"] == "Kabul, " + "C" * 200

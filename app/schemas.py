@@ -40,7 +40,13 @@ class SpeedTestResult(BaseModel):
         # "   " is truthy, so the frontend's `|| "Unknown"` fallback
         # never fired and the result rendered as "   (   )". Trim it
         # here, where the API contract lives, like the metrics above.
-        return _replace_lone_surrogates(value).strip() or "Unknown"
+        # Bound the length as the service does: a hand-edited history
+        # file can carry a megabyte-long server name, which loaded
+        # fine and was then served whole in every status/history
+        # response (and re-saved, pushing the history file past its
+        # load-time size cap). 200 characters is ample for a
+        # sponsor/city/country.
+        return _replace_lone_surrogates(value).strip()[:200].strip() or "Unknown"
 
     @field_validator("download_mbps", "upload_mbps", "ping_ms", mode="before")
     @classmethod
@@ -89,7 +95,12 @@ class SpeedTestStatus(BaseModel):
         # here, where the API contract lives; blank means no error text.
         if value is None:
             return None
-        return _replace_lone_surrogates(value).strip() or None
+        # Bound the length like the server fields above: a
+        # hand-edited history file (or a library exception carrying a
+        # whole HTML error page) can make the error text arbitrarily
+        # long, and it is served whole in every status/history
+        # response. 500 characters keeps any real message intact.
+        return _replace_lone_surrogates(value).strip()[:500].strip() or None
 
     @field_validator("test_id", "started_at", "finished_at", mode="after")
     @classmethod
