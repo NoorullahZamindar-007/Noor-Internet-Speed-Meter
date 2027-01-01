@@ -716,6 +716,44 @@ def test_terminal_history_record_without_finish_time_gets_one() -> None:
         assert data["finished_at"]
 
 
+def test_load_history_sanitises_oversized_and_blank_errors() -> None:
+    import json
+
+    import app.main as main_module
+
+    # The schema bounds the error text only on the way out, so a
+    # hand-edited history file's huge error was stored and re-saved
+    # verbatim on every save — a few such records pushed the file
+    # past its load-time size cap and the next restart dropped the
+    # whole history. Loading must normalise it like the API does;
+    # a blank error is no error text at all.
+    main_module.HISTORY_FILE.write_text(
+        json.dumps(
+            [
+                {
+                    "test_id": "big-1", "status": "failed", "progress": 10,
+                    "result": None, "error": "  " + "E" * 100_000 + "  ",
+                    "finished_at": "2026-12-09T00:00:00+00:00",
+                },
+                {
+                    "test_id": "blank-1", "status": "failed", "progress": 10,
+                    "result": None, "error": "   ",
+                    "finished_at": "2026-12-09T00:00:00+00:00",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    main_module._load_history()
+
+    assert main_module.speed_tests["big-1"]["error"] == "E" * 500
+    assert main_module.speed_tests["blank-1"]["error"] is None
+    # The load-time re-save must carry the bounded text, not the
+    # original megabyte, or the file stays bloated.
+    on_disk = json.loads(main_module.HISTORY_FILE.read_text(encoding="utf-8"))
+    assert max(len(record["error"] or "") for record in on_disk) == 500
+
+
 def test_completed_record_loads_with_full_progress() -> None:
     import app.main as main_module
 

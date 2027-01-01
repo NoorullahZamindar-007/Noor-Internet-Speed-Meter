@@ -73,7 +73,10 @@ function retryAfterSeconds(value) {
   const trimmed = value.trim();
   if (/^\d+$/.test(trimmed)) {
     const seconds = Number.parseInt(trimmed, 10);
-    return seconds > 0 ? seconds : null;
+    // A several-hundred-digit value overflows parseInt to Infinity,
+    // which rendered as "try again in about Infinity seconds" — that
+    // is no hint at all, like the unparseable case below.
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
   }
   const retryAt = Date.parse(trimmed);
   if (Number.isNaN(retryAt)) return null;

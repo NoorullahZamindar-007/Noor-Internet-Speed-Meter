@@ -913,6 +913,9 @@ const retryValues = [
   "45",
   new Date(Date.now() - 60_000).toUTCString(),
   "soon",
+  // Several hundred digits overflow parseInt to Infinity, which used
+  // to render as "try again in about Infinity seconds".
+  "9".repeat(400),
 ];
 vm.runInNewContext(code, {
   document: {
@@ -946,6 +949,7 @@ vm.runInNewContext(code, {
     /Please try again in about 45 seconds\./,
     null, // a past date is no hint
     null, // an unparseable value is no hint
+    null, // an overflowing delay-seconds value is no hint either
   ];
   for (let attempt = 0; attempt < expectations.length; attempt += 1) {
     await elements.startButton._click();
