@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -163,6 +164,23 @@ def _sanitize_progress(value: Any) -> int:
     return max(0, min(100, value))
 
 
+def _sanitize_error(value: Any) -> str | None:
+    """Normalise a history-file error the way the API schema does.
+
+    The schema trims, bounds, and surrogate-replaces the error only
+    on the way out, so a hand-edited history file's megabyte-long
+    (or blank, or lone-surrogate) error was stored and re-saved
+    verbatim on every save: a few such records pushed the history
+    file past its load-time size cap, and the next restart then
+    dropped the whole history. Apply the same normalisation at
+    load, like the result/progress/timestamp sanitizers above, so
+    what is stored is what the API would have served anyway.
+    """
+    if not isinstance(value, str):
+        return None
+    return re.sub(r"[\ud800-\udfff]", "�", value).strip()[:500].strip() or None
+
+
 def _sanitize_result(value: Any) -> dict[str, Any] | None:
     """Return a history-file result only if it fits the API schema.
 
@@ -299,9 +317,7 @@ def _load_history() -> None:
                 # result. Numeric strings still coerce, as they do
                 # through the API.
                 "result": _sanitize_result(item.get("result")),
-                "error": item.get("error")
-                if isinstance(item.get("error"), str)
-                else None,
+                "error": _sanitize_error(item.get("error")),
                 "started_at": _sanitize_timestamp(item.get("started_at")),
                 "finished_at": _sanitize_timestamp(item.get("finished_at")),
             }
