@@ -276,7 +276,13 @@ function renderHistory(tests) {
     // markup.
     const serverName = displayText(result.server_name, "Unknown");
     const serverLocation = displayText(result.server_location, "Unknown");
-    const when = formatHistoryTime(test.finished_at || test.started_at);
+    // Not `finished_at || started_at`: a blank or non-string
+    // finished_at (" ", true) is truthy, so it blocked the fallback
+    // and the record showed no time even though started_at was
+    // usable. Try each in turn; formatHistoryTime already rejects
+    // values that are not usable timestamps.
+    const when =
+      formatHistoryTime(test.finished_at) || formatHistoryTime(test.started_at);
     item.textContent =
       `${fmtMetric(result.download_mbps)} Mbps down · ` +
       `${fmtMetric(result.upload_mbps)} Mbps up · ` +
@@ -530,7 +536,11 @@ startButton.addEventListener("click", async () => {
     // dot-segment id ("." or "..") is normalised away by the URL
     // parser entirely, and a "%" id is percent-decoded by the
     // server before lookup ("a%2Fb" is looked up as "a/b"), so
-    // neither can ever match the stored id either.
+    // neither can ever match the stored id either. A tab/newline/
+    // carriage-return inside the id is stripped by the URL parser
+    // before the request is sent ("a\tb" polls /status/ab), and a
+    // lone surrogate is encoded as U+FFFD, so those cannot match
+    // either — the history loader skips such ids server-side too.
     if (
       !data ||
       typeof data.test_id !== "string" ||
@@ -538,7 +548,7 @@ startButton.addEventListener("click", async () => {
       data.test_id !== data.test_id.trim() ||
       data.test_id === "." ||
       data.test_id === ".." ||
-      /[/?#\\%]/.test(data.test_id)
+      /[/?#\\%\t\n\r\ud800-\udfff]/.test(data.test_id)
     ) {
       throw new Error("Could not start speed test.");
     }

@@ -712,6 +712,10 @@ vm.runInNewContext(code, {
           { status: "completed", finished_at: "2026-12-21T00:00:00+00:00",
             result: { download_mbps: 50, upload_mbps: 10, ping_ms: 12,
                       server_name: " ISP ", server_location: "Kabul" } },
+          { status: "completed", finished_at: "   ",
+            started_at: "2026-12-21T00:00:00+00:00",
+            result: { download_mbps: 50, upload_mbps: 10, ping_ms: 12,
+                      server_name: "ISP", server_location: "Kabul" } },
         ],
       });
     }
@@ -736,7 +740,7 @@ vm.runInNewContext(code, {
 
 (async () => {
   await flush(); await flush();
-  if (items.length !== 3) throw new Error("expected 3 history items, got " + items.length);
+  if (items.length !== 4) throw new Error("expected 4 history items, got " + items.length);
   // {} / [] server fields and a bool timestamp: no "[object Object]",
   // no blank server, no fabricated 1970 run time.
   if (!items[0].endsWith("Unknown (Unknown)")) {
@@ -749,6 +753,12 @@ vm.runInNewContext(code, {
   }
   if (!items[2].includes("ISP (Kabul)")) {
     throw new Error("good server text changed: " + items[2]);
+  }
+  // A blank finished_at is truthy, so `finished_at || started_at`
+  // never fell back and the record showed no time at all even
+  // though started_at was usable.
+  if (!items[3].includes("2026")) {
+    throw new Error("blank finished_at blocked started_at fallback: " + items[3]);
   }
   // A non-string error showed "[object Object]" in the error box.
   const start = elements.startButton._click();
@@ -807,7 +817,8 @@ const fetched = [];
 const startResponses = [
   { ok: false, status: 429, headers: { get: () => null },
     json: async () => ({ detail: "   " }) },
-  ...["   ", " test-A ", "a/b", "a?b", "a#b", "a\\b", ".", "..", "a%2Fb", "%2e%2e"].map((id) => ({
+  ...["   ", " test-A ", "a/b", "a?b", "a#b", "a\\b", ".", "..", "a%2Fb", "%2e%2e",
+      "a\tb", "a\nb", "a\rb", "a\ud800b"].map((id) => ({
     ok: true, headers: { get: () => null },
     json: async () => ({ test_id: id }),
   })),
@@ -835,7 +846,7 @@ vm.runInNewContext(code, {
 
 (async () => {
   await flush();
-  for (let attempt = 0; attempt < 11; attempt += 1) {
+  for (let attempt = 0; attempt < 15; attempt += 1) {
     await elements.startButton._click();
     await flush();
     // Every bad start response fails here with the generic message
@@ -872,9 +883,12 @@ def test_unusable_start_response_is_rejected_instead_of_polled(tmp_path):
     # loader already skips such ids server-side). A dot-segment id
     # ("." or "..") is normalised away by the URL parser entirely
     # and a "%" id is percent-decoded by the server before lookup,
-    # so those could never match the stored id either. A whitespace-only
-    # error detail likewise replaced the generic start message with
-    # a blank error box, being truthy.
+    # so those could never match the stored id either. A tab/newline/
+    # carriage-return inside the id is stripped by the URL parser
+    # before sending ("a\tb" polls /status/ab) and a lone surrogate
+    # is encoded as U+FFFD, so those could not match either. A
+    # whitespace-only error detail likewise replaced the generic
+    # start message with a blank error box, being truthy.
     harness = tmp_path / "bad_start_harness.js"
     harness.write_text(BAD_START_HARNESS, encoding="utf-8")
     result = subprocess.run(
