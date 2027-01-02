@@ -136,10 +136,17 @@ def _sanitize_timestamp(value: Any) -> str | None:
     A padded timestamp (" 2026-... ") is kept trimmed for the same
     reason: the browser's Date parser rejects the padded form as an
     Invalid Date, so the past-tests list silently dropped its time.
+    An absurdly long string is not a timestamp either (an ISO 8601
+    value is a few dozen characters): kept as-is, a megabyte-long
+    "timestamp" was served whole in every status/history response
+    and re-saved on every save, pushing the history file past its
+    load-time size cap so the next restart dropped the whole
+    history — the same trap the error/server-text bounds close.
     """
     if not isinstance(value, str) or not value.strip():
         return None
-    return value.strip()
+    value = value.strip()
+    return value if len(value) <= 64 else None
 
 
 def _sanitize_progress(value: Any) -> int:
@@ -279,13 +286,23 @@ def _load_history() -> None:
             # "%" id is percent-decoded by the server before lookup
             # ("a%2Fb" is looked up as "a/b", "%2e%2e" is even
             # normalised as ".."), so neither can ever match the
-            # stored id either.
+            # stored id either. A tab/newline/carriage-return inside
+            # the id is stripped by the URL parser before the request
+            # is even sent ("a\tb" polls /status/ab), and a lone
+            # surrogate is encoded as U+FFFD, so those ids can never
+            # match either. An absurdly long id (real ids are UUIDs)
+            # is the timestamp trap above: served whole in every
+            # history response and re-saved until the file passes
+            # its load-time size cap and the next restart drops the
+            # whole history.
             if (
                 not isinstance(test_id, str)
                 or not test_id.strip()
                 or test_id != test_id.strip()
+                or len(test_id) > 200
                 or test_id in {".", ".."}
-                or any(char in test_id for char in "/?#\\%")
+                or any(char in test_id for char in "/?#\\%\t\n\r")
+                or re.search(r"[\ud800-\udfff]", test_id)
                 or status not in {
                     "pending",
                     "running",

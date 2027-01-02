@@ -1429,3 +1429,61 @@ def test_schema_bounds_absurdly_long_server_and_error_text() -> None:
         test_id="x", status="failed", progress=0, error="E" * 5000
     )
     assert status.error == "E" * 500
+
+
+def test_history_load_skips_tab_newline_surrogate_and_overlong_ids() -> None:
+    # The unreachable-id guard covered "/", "?", "#", "\\", "%", and
+    # dot-segments, but not the characters the URL parser removes or
+    # rewrites before sending: a tab/newline/carriage-return inside
+    # the id is stripped ("a\tb" polls /status/ab) and a lone
+    # surrogate is encoded as U+FFFD, so those records listed in
+    # history but could never be fetched. An absurdly long id (real
+    # ids are UUIDs) was likewise kept, served whole in every
+    # history response, and re-saved until the history file passed
+    # its load-time size cap and the next restart dropped everything.
+    import json
+
+    import app.main as main_module
+
+    records = [
+        {"test_id": "a\tb", "status": "completed", "progress": 100},
+        {"test_id": "a\nb", "status": "completed", "progress": 100},
+        {"test_id": "a\rb", "status": "completed", "progress": 100},
+        {"test_id": "a\ud800b", "status": "completed", "progress": 100},
+        {"test_id": "x" * 5000, "status": "completed", "progress": 100},
+        {"test_id": "ok-2", "status": "completed", "progress": 100},
+    ]
+    main_module.HISTORY_FILE.write_text(json.dumps(records), encoding="utf-8")
+    main_module._load_history()
+
+    assert list(main_module.speed_tests) == ["ok-2"]
+
+
+def test_history_load_drops_absurdly_long_timestamps() -> None:
+    # A megabyte-long "timestamp" is not a timestamp: it loaded as-is,
+    # was served whole in every status/history response, and was
+    # re-saved on every save, pushing the history file past its
+    # load-time size cap so the next restart dropped the whole
+    # history (the trap the server/error text bounds already close).
+    # Drop it like a blank one; a finished record still gets its
+    # load-time finished_at stamp.
+    import json
+
+    import app.main as main_module
+
+    records = [
+        {
+            "test_id": "long-ts",
+            "status": "completed",
+            "progress": 100,
+            "started_at": "x" * 100_000,
+            "finished_at": "y" * 100_000,
+        }
+    ]
+    main_module.HISTORY_FILE.write_text(json.dumps(records), encoding="utf-8")
+    main_module._load_history()
+
+    record = client.get("/api/speedtest/status/long-ts").json()
+    assert record["started_at"] is None
+    assert record["finished_at"]
+    assert len(record["finished_at"]) <= 64
